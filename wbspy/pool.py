@@ -41,6 +41,22 @@ def _lane_of(doc: Document) -> str:
     return doc.channel_id or "other"
 
 
+class _CodeartsRefreshOnly:
+    """codearts：续期走 STS+DPoP，对话/模型目录委托 WorkBuddy 通道。"""
+
+    def __init__(self, doc):
+        from .codearts_client import CodeartsClient
+        from .upstream import WorkBuddyClient
+        self._wb = WorkBuddyClient(doc)
+        self._ca = CodeartsClient(doc)
+
+    def refresh(self):
+        return self._ca.refresh()
+
+    def __getattr__(self, name):
+        return getattr(self._wb, name)
+
+
 def _client_for(doc: Document):
     """按渠道构造客户端：Cline 走 OpenAI 兼容 api.cline.bot，Qoder 走
     静态目录客户端（推理协议未接入），ZCode 走 Anthropic 线转码客户端，
@@ -54,6 +70,9 @@ def _client_for(doc: Document):
     if doc.channel_id == "zcode":
         from .zcode import ZCodeClient
         return ZCodeClient(doc)
+    if doc.channel_id == "codearts":
+        # 只接管 refresh（STS + DPoP）；chat/models 仍走 WorkBuddy 通道
+        return _CodeartsRefreshOnly(doc)
     return WorkBuddyClient(doc)
 
 
