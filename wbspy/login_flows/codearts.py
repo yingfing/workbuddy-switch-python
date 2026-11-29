@@ -205,14 +205,19 @@ def poll(ticket: Ticket) -> "Document | None":
     server = _pending.get("server")
     pkce = None
 
-    # 副路径：本地回调收到 code 就先换 PKCE token
+    # 副路径：本地回调收到 code 就先换 PKCE token。
+    # ⚠️ poll 是轮询的：没收到 code 时绝不能关服务器，否则真正的回调来了没人接。
     if has_server and server and server.params and server.params.get("code"):
         try:
             pkce = _exchange_code(verifier, jwk, server.params["code"], server.port)
         except Exception:
             pkce = None
+        # 收到 code 后才关（code 只能用一次，留着也没意义）
         server.close()
         _pending["server"] = None
+    elif has_server and server and server.port:
+        # 没收到 code：把实际端口写进 ticket，便于面板/日志显示正确回调地址
+        ticket.callback_port = server.port
 
     # 主路径：ticket 轮询
     try:
