@@ -5302,6 +5302,45 @@ class TestHealthBanner(unittest.TestCase):
             self.assertEqual(av2[-1]["requests"], 0)
             self.assertEqual(sum(b["requests"] for b in av2), 2)
 
+    def test_ledger_window_detail(self):
+        """LEDGER.window_detail：单窗口统计 + 错误码分布（故障报告取数）。"""
+        from wbspy.usage import UsageLedger
+        import pathlib
+        import tempfile
+        with tempfile.TemporaryDirectory() as td:
+            led = UsageLedger(pathlib.Path(td) / "u.json")
+            led.record(model="m", error="upstream_error")
+            led.record(model="m", error="upstream_error")
+            led.record(model="m")
+            t0 = int(time.time() // 300) * 300
+            d = led.window_detail(t0)
+            self.assertEqual((d["requests"], d["errors"]), (3, 2))
+            self.assertEqual(d["errors_by_code"].get("upstream_error"), 2)
+            self.assertEqual(led.window_detail(t0 - 86400)["requests"], 0)
+
+    def test_api_fault_endpoint(self):
+        """/api/fault：窗口统计 + 当天日志过滤（红条点击的数据源）。"""
+        from fastapi.testclient import TestClient
+        from wbspy.webui import create_web_app
+        from wbspy.pool import AccountPool
+        from wbspy.usage import UsageLedger
+        import time as _time
+        import pathlib
+        import tempfile
+        app = create_web_app(AccountPool([]), api_key="")
+        client = TestClient(app)
+        t0 = int(_time.time() // 300) * 300
+        # 用隔离的临时 Ledger，避免其它测试往全局 LEDGER 记账造成窗口污染
+        with tempfile.TemporaryDirectory() as td:
+            led = UsageLedger(pathlib.Path(td) / "u.json")
+            with patch("wbspy.webui.LEDGER", led):
+                led.record(model="m", error="upstream_error")
+                data = client.get(f"/api/fault?ts={t0}").json()["data"]
+        self.assertEqual(data["t0"], t0)
+        self.assertEqual(data["errors"], 1)
+        self.assertIn("upstream_error", data["errors_by_code"])
+        self.assertIn("–", data["window"])
+
 
 class TestMemoryInject(unittest.TestCase):
     """服务端记忆同步（foryou_prompt）与网关注入。"""

@@ -112,6 +112,12 @@ input:focus{border-color:var(--accent);border-width:2px;padding:7px 11px}
 .hint{color:var(--dim);font-size:12px;margin-top:6px;line-height:1.7}
 a{color:var(--accent);text-decoration:none}
 .empty{color:var(--dim);font-size:12.5px;text-align:center;padding:18px}
+/* 可用率条（DeepSeek 状态页风格）+ 故障窗口卡 */
+.avRow{display:inline-flex;gap:2px;align-items:flex-end;margin-left:10px;vertical-align:middle}
+.avBar{width:5px;height:14px;border-radius:2px;cursor:default;display:inline-block}
+.avBar.av-ok{background:var(--ok)}
+.avBar.av-bad{background:var(--bad)}
+.avBar.av-idle{background:color-mix(in srgb,var(--dim) 35%,transparent)}
 
 /* -- 全局日志悬浮按钮 + 抽屉 -- */
 #logFab{position:fixed;right:22px;bottom:22px;width:50px;height:50px;border-radius:50%;
@@ -289,15 +295,9 @@ th{text-transform:uppercase;font-size:10.5px;letter-spacing:.6px}
 
   <!-- 健康总览：常驻首屏，哪里不行怎么搞一眼看完（10s 轮询） -->
   <div id="healthBar" class="card" style="padding:10px 14px;margin-bottom:12px;font-size:13px">
-    <style>
-      .avRow{display:inline-flex;gap:2px;align-items:flex-end;margin-left:10px;vertical-align:middle}
-      .avBar{width:5px;height:14px;border-radius:2px;cursor:default}
-      .avBar.av-ok{background:var(--ok)}
-      .avBar.av-bad{background:var(--bad)}
-      .avBar.av-idle{background:color-mix(in srgb,var(--dim) 35%,transparent)}
-    </style>
     <span style="color:var(--dim)" data-i18n="ta2a410">健康状态加载中…</span>
   </div>
+  <div id="faultCard" hidden></div>
 
   <nav id="tabs">
     <button data-tab="dash" class="on" data-i18n="t863853">概览</button>
@@ -888,9 +888,77 @@ function renderAvailability(av) {
     const when = new Date(b.t * 1000).toLocaleTimeString('zh-CN', {hour: '2-digit', minute: '2-digit'});
     const tip = `${when} — ${b.requests} 次请求` +
       (b.errors ? `，${b.errors} 次失败` : b.requests ? '，全部成功' : '（窗口内无请求）');
-    return `<span class="avBar ${cls}" title="${tip}"></span>`;
+    const click = b.errors ? ` onclick="showFault(${b.t})" style="cursor:pointer" title="${tip}（点击看故障详情）"`
+                           : ` title="${tip}"`;
+    return `<span class="avBar ${cls}"${click}></span>`;
   }).join('');
   return `<span class="avRow">${bars}</span>`;
+}
+// -- 故障窗口卡：点红条展开，报告可一键复制（与日志抽屉的复制共用剪贴板降级）--
+let _fault = null;   // 当前窗口数据缓存（跑探针后并入报告）
+async function showFault(t0) {
+  const card = $('#faultCard');
+  card.hidden = false;
+  card.innerHTML = '<div class="sec" style="margin-bottom:12px"><div class="empty">加载故障窗口…</div></div>';
+  try {
+    const r = await api('/api/fault?ts=' + t0);
+    if (!r.ok) throw new Error(r.message || '加载失败');
+    _fault = r.data;
+    renderFault();
+  } catch (e) { card.innerHTML = `<div class="sec" style="margin-bottom:12px"><div class="empty">加载失败：${e.message}</div></div>`; }
+}
+function faultReportText() {
+  const f = _fault || {};
+  const rate = f.requests ? Math.round(f.errors / f.requests * 100) : 0;
+  const codes = Object.entries(f.errors_by_code || {}).map(([k, v]) => `${k} ×${v}`).join(' · ') || '（无明细）';
+  let text = `【wbspy 故障窗口报告】\n`
+    + `窗口: ${f.window}（${f.date}）\n`
+    + `请求: ${f.requests || 0} 次 · 失败 ${f.errors || 0} 次（错误率 ${rate}%）\n`
+    + `错误分布: ${codes}\n`
+    + `── 窗口内日志 ──\n${(f.logs || []).join('\n') || '（无日志）'}\n`;
+  if (f.probe) text += `── 一键探针 ──\nHTTP ${f.probe.status}${f.probe.denied ? '（403 被拒）' : ''} · ${f.probe.latency_ms}ms · 账号「${f.probe.account}」\n${f.probe.message || ''}\n`;
+  return text;
+}
+function renderFault() {
+  const f = _fault; const card = $('#faultCard');
+  const codes = Object.entries(f.errors_by_code || {}).map(([k, v]) => `<b>${k}</b> ×${v}`).join(' · ') || '（无错误码明细）';
+  card.innerHTML = `<div class="sec" style="margin-bottom:12px;border-color:var(--bad)">
+    <h3>⚠ 故障窗口 ${f.window}（${f.date}）· ${f.requests} 次请求 / 失败 ${f.errors} 次 · 错误码: ${codes}</h3>
+    <pre style="max-height:220px;overflow:auto;font-size:12px;color:var(--dim);margin:6px 0;white-space:pre-wrap">${(f.logs || []).join('\n') || '（窗口内无日志）'}</pre>
+    ${f.probe ? `<div style="font-size:12px;margin:6px 0">探针: HTTP ${f.probe.status}${f.probe.denied ? '（403 被拒）' : ''} · ${f.probe.latency_ms}ms · 「${f.probe.account}」${f.probe.message ? ' — ' + f.probe.message.slice(0, 160) : ''}</div>` : ''}
+    <div style="display:flex;gap:10px;margin-top:8px">
+      <button class="btn sm" onclick="copyFaultReport()">复制故障报告</button>
+      <button class="btn sm ghost" id="faultProbeBtn" onclick="runFaultProbe()">一键探针</button>
+      <button class="btn sm ghost" onclick="$('#faultCard').hidden=true">收起</button>
+    </div></div>`;
+}
+async function runFaultProbe() {
+  const btn = $('#faultProbeBtn'); btn.disabled = true; btn.textContent = '探测中…';
+  try {
+    const r = await (await api('/api/probe', {method: 'POST',
+      body: JSON.stringify({messages: [{role: 'user', content: 'ping'}]})})).json();
+    if (r.ok) { _fault.probe = r.data; renderFault(); }
+    else { btn.textContent = r.message || '探针失败'; btn.disabled = false; return; }
+  } catch (e) { btn.textContent = '探针失败: ' + e.message; btn.disabled = false; return; }
+  btn.disabled = false; btn.textContent = '一键探针';
+}
+async function copyFaultReport() {
+  const text = faultReportText();
+  // 复用日志抽屉的剪贴板降级逻辑（局域网 http 下 navigator.clipboard 多半不可用）
+  let done = false;
+  try {
+    if (navigator.clipboard && window.isSecureContext) {
+      await navigator.clipboard.writeText(text); done = true;
+    }
+  } catch {}
+  if (!done) {
+    const ta = document.createElement('textarea');
+    ta.value = text; ta.style.cssText = 'position:fixed;left:-9999px;top:0;opacity:0';
+    document.body.appendChild(ta); ta.focus(); ta.select();
+    try { done = document.execCommand('copy'); } catch {}
+    ta.remove();
+  }
+  toast(done ? `已复制 ${text.split('\n').length} 行故障报告` : t("k5f2454"), done);
 }
 function toggleHealthList() {
   const l = $('#healthList');

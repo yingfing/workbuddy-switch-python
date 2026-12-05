@@ -923,6 +923,34 @@ def create_web_app(pool: AccountPool, api_key: str = "", port: int | None = None
             p.unlink()
         return _ok()
 
+    @app.get("/api/fault")
+    def api_fault(ts: int = 0):
+        """故障窗口数据（首页红条点击）：窗口统计 + 窗口内日志行。
+
+        ts 为窗口起点 epoch 秒；缺省取上一个完整窗口。日志按「HH:MM:SS」
+        前缀过滤（仅当天窗口；跨重启的历史窗口日志缺失属预期）。
+        """
+        bucket_s = 300
+        t0 = int(ts) if ts else int(time.time() // bucket_s) * bucket_s - bucket_s
+        detail = LEDGER.window_detail(t0, bucket_s)
+        lt = time.localtime(t0)
+        lines: list[str] = []
+        if time.strftime("%Y-%m-%d") == time.strftime("%Y-%m-%d", lt):
+            lo_s = lt.tm_hour * 3600 + lt.tm_min * 60 + lt.tm_sec
+            hi_s = lo_s + bucket_s
+            for line in app.state.auto_log:
+                try:
+                    hh, mm, ss = line[:8].split(":")
+                    sec = int(hh) * 3600 + int(mm) * 60 + int(ss)
+                except ValueError:
+                    continue
+                if lo_s <= sec < hi_s:
+                    lines.append(line)
+        return _ok({"t0": t0, "bucket_s": bucket_s, **detail, "logs": lines,
+                    "window": time.strftime("%H:%M", lt) + "–"
+                              + time.strftime("%H:%M", time.localtime(t0 + bucket_s)),
+                    "date": time.strftime("%Y-%m-%d", lt)})
+
     @app.post("/api/probe")
     async def api_probe(request: Request):
         """11128 取证探针：任意 messages 片段经完整出站管线发给上游，回传 200/403。

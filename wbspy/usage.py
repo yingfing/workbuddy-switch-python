@@ -129,6 +129,24 @@ class UsageLedger:
                         out[i]["errors"] += 1
         return out
 
+    def window_detail(self, t0: int, bucket_s: int = 300) -> dict:
+        """单个 5 分钟窗口的统计（供故障窗口报告：红条点击时取数）。
+
+        t0 为窗口起点（epoch 秒，需对齐 bucket_s 边界）；窗口已滑出内存
+        时 requests/errors 均为 0，errors_by_code 含该窗口的错误码分布。
+        """
+        with self._lock:
+            lo, hi = int(t0), int(t0) + bucket_s
+            requests = errors = 0
+            by_code: dict[str, int] = {}
+            for ts, is_err, code in self._recent:
+                if lo <= ts < hi:
+                    requests += 1
+                    if is_err:
+                        errors += 1
+                        by_code[code or "unknown"] = by_code.get(code or "unknown", 0) + 1
+        return {"requests": requests, "errors": errors, "errors_by_code": by_code}
+
     # -- 读取 / 导出 ------------------------------------------------------------
 
     def summary(self, days: int = 7) -> dict:
