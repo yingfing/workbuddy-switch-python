@@ -815,7 +815,7 @@ def create_web_app(pool: AccountPool, api_key: str = "", port: int | None = None
         for it in health["issues"]:
             L.append(f"  • {it['text']}")
         if not health["issues"]:
-            L.append("  • 一切完美，正在正常运行")
+            L.append("  • 网关与账号池运行正常")
         L.append("")
         L.append("── 最近 10 分钟请求 ──")
         if recent["requests"]:
@@ -1098,7 +1098,8 @@ def create_web_app(pool: AccountPool, api_key: str = "", port: int | None = None
         return _ok({"healthy": not alerts,
                     "total": sum(s["total"] for s in lanes.values()),
                     "alive": sum(s["alive"] for s in lanes.values()),
-                    "lanes": lanes, "alerts": alerts})
+                    "lanes": lanes, "alerts": alerts,
+                    "availability": LEDGER.availability()})
 
     @app.get("/api/models")
     def api_models():

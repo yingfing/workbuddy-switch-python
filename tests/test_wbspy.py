@@ -5278,6 +5278,30 @@ class TestHealthBanner(unittest.TestCase):
                 st2 = led.recent_stats()
             self.assertEqual(st2["requests"], 0)
 
+    def test_ledger_availability_buckets(self):
+        """LEDGER.availability：36 个 5 分钟桶，成功/失败/空窗分色。"""
+        import time as _time
+        from wbspy.usage import UsageLedger
+        import pathlib
+        import tempfile
+        with tempfile.TemporaryDirectory() as td:
+            led = UsageLedger(pathlib.Path(td) / "u.json")
+            led.record(model="m", error="upstream_error")   # 本桶：1 失败
+            led.record(model="m")                           # 本桶：1 成功
+            av = led.availability(bucket_s=300, buckets=36)
+            self.assertEqual(len(av), 36)
+            cur = av[-1]
+            self.assertEqual((cur["requests"], cur["errors"]), (2, 1))
+            self.assertEqual(sum(b["requests"] for b in av[:-1]), 0)
+            # 桶时间对齐 300s 边界
+            self.assertEqual(cur["t"] % 300, 0)
+            # 时间推过一个桶 → 数据滑进更早的桶，最新桶空
+            with patch("wbspy.usage.time.time",
+                       return_value=_time.time() + 301):
+                av2 = led.availability(bucket_s=300, buckets=36)
+            self.assertEqual(av2[-1]["requests"], 0)
+            self.assertEqual(sum(b["requests"] for b in av2), 2)
+
 
 class TestMemoryInject(unittest.TestCase):
     """服务端记忆同步（foryou_prompt）与网关注入。"""

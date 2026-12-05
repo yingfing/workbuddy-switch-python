@@ -289,6 +289,13 @@ th{text-transform:uppercase;font-size:10.5px;letter-spacing:.6px}
 
   <!-- 健康总览：常驻首屏，哪里不行怎么搞一眼看完（10s 轮询） -->
   <div id="healthBar" class="card" style="padding:10px 14px;margin-bottom:12px;font-size:13px">
+    <style>
+      .avRow{display:inline-flex;gap:2px;align-items:flex-end;margin-left:10px;vertical-align:middle}
+      .avBar{width:5px;height:14px;border-radius:2px;cursor:default}
+      .avBar.av-ok{background:var(--ok)}
+      .avBar.av-bad{background:var(--bad)}
+      .avBar.av-idle{background:color-mix(in srgb,var(--dim) 35%,transparent)}
+    </style>
     <span style="color:var(--dim)" data-i18n="ta2a410">健康状态加载中…</span>
   </div>
 
@@ -842,10 +849,17 @@ async function loadHealth() {
     const laneBits = Object.entries(d.lanes || {})
       .map(([n, s]) => `${n} ${s.alive}/${s.total}`)
       .join(' · ');
+    const av = d.availability || [];
+    const avHtml = renderAvailability(av);
+    const avOk = av.filter(b => b.requests && !b.errors).length;
+    const avTotal = av.filter(b => b.requests).length;
+    const avRate = avTotal ? Math.round(avOk / avTotal * 100) : null;
     if (!alerts.length) {
       bar.style.background = 'var(--ok-bg)';
-      bar.innerHTML = `<b style="color:var(--ok-fg)">✓ 一切正常</b>
-        <span style="color:var(--dim);margin-left:10px">池内 ${d.alive}/${d.total} 个账号可用 —— ${laneBits}</span>`;
+      bar.innerHTML = `<b style="color:var(--ok-fg)">✓ 服务运行正常</b>
+        <span style="color:var(--dim);margin-left:10px">池内 ${d.alive}/${d.total} 个账号可用 —— ${laneBits}</span>
+        ${avHtml}
+        ${avRate !== null ? `<span style="color:var(--dim);margin-left:10px">近 3 小时可用率 ${avRate}%</span>` : ''}`;
       return;
     }
     const errs = alerts.filter(a => a.level === 'error').length;
@@ -854,6 +868,7 @@ async function loadHealth() {
     bar.style.background = bg;
     bar.innerHTML = `<b style="color:${fg};cursor:pointer" onclick="toggleHealthList()">⚠ ${errs ? errs + t("k6d0d23") : alerts.length + t("t2cd34a")}需要处理（点击收起）</b>
       <span style="color:var(--dim);margin-left:10px">${d.alive}/${d.total} 个账号可用 —— ${laneBits}</span>
+      ${avHtml}
       <div id="healthList" style="margin-top:8px;display:grid;gap:6px">
         ${alerts.map(a => `
           <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:12px;
@@ -864,6 +879,18 @@ async function loadHealth() {
           </div>`).join('')}
       </div>`;
   } catch (e) { /* 面板轮询失败不打扰用户 */ }
+}
+// DeepSeek 状态页风格：36 个 5 分钟窗口的可用率条（绿=有请求无失败，红=有失败，灰=无请求）
+function renderAvailability(av) {
+  if (!av.length) return '';
+  const bars = av.map(b => {
+    const cls = !b.requests ? 'av-idle' : (b.errors ? 'av-bad' : 'av-ok');
+    const when = new Date(b.t * 1000).toLocaleTimeString('zh-CN', {hour: '2-digit', minute: '2-digit'});
+    const tip = `${when} — ${b.requests} 次请求` +
+      (b.errors ? `，${b.errors} 次失败` : b.requests ? '，全部成功' : '（窗口内无请求）');
+    return `<span class="avBar ${cls}" title="${tip}"></span>`;
+  }).join('');
+  return `<span class="avRow">${bars}</span>`;
 }
 function toggleHealthList() {
   const l = $('#healthList');

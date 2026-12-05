@@ -106,6 +106,29 @@ class UsageLedger:
         return {"requests": total, "errors": errors,
                 "errors_by_code": by_code, "window_s": window_s}
 
+    def availability(self, bucket_s: int = 300, buckets: int = 36) -> list[dict]:
+        """DeepSeek 状态页风格的可用率分桶：最近 buckets 个 bucket_s 秒窗口。
+
+        由内存滑动窗口推导（重启清零）；空窗桶 requests=0（前端画灰色）。
+        每桶 {"t": 窗口起点 ts, "requests": N, "errors": M}，共 buckets 项
+        （默认 36 × 300s = 近 3 小时）。
+        """
+        with self._lock:
+            now = time.time()
+            cutoff = now - bucket_s * buckets
+            while self._recent and self._recent[0][0] < cutoff:
+                self._recent.popleft()
+            t0 = int(now // bucket_s) * bucket_s - (buckets - 1) * bucket_s
+            out = [{"t": t0 + i * bucket_s, "requests": 0, "errors": 0}
+                   for i in range(buckets)]
+            for ts, is_err, _code in self._recent:
+                i = (int(ts) - t0) // bucket_s
+                if 0 <= i < buckets:
+                    out[i]["requests"] += 1
+                    if is_err:
+                        out[i]["errors"] += 1
+        return out
+
     # -- 读取 / 导出 ------------------------------------------------------------
 
     def summary(self, days: int = 7) -> dict:
