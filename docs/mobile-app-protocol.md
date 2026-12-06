@@ -149,3 +149,14 @@ AOT 静态（libapp.so 字符串）：
 - 会话详情含 `e2bEndpoint`/`e2bDataEndpoint`（agentos runtime）、`acpBackend=sandbox_gateway`
 - `/acp` + SSE + `Acp-Connection-Id` 机制位于 www.codebuddy.cn 域名下——结合 `/v3/config` 的 coding copilot 报错，判定为 **CodeBuddy Playground/IDE 补全通道**，非 WorkBuddy 智能体驱动接口
 - 教训：破解类结论以「业务请求成功发出」为准绳，端点存在 ≠ 可驱动
+
+### 9.7 单登录架构定案 + 消息通道枚举收尾（2026-12-06）
+
+**短信单登录架构：定案 ✅**
+- `POST /v2/chat/completions` 用 consoleToken 可通，关键两件套：
+  `User-Agent: WorkBuddy/1.0` + `stream: true`
+- console 票已覆盖：推理聊天 + 模型目录 + 积分任务 → 「一次短信（28 天自动续期）」架构成立，扫码登录降级为兜底
+
+**消息通道枚举：穷尽收尾 ❌**
+- 21 变体（7 端点 × 3 头形态）全部 404，无字段名线索——路径本身不存在
+- 结论：智能体消息通道不走 workbuddy.cn REST；需抓包（模拟器/真机 + mitmproxy）定真实通道
