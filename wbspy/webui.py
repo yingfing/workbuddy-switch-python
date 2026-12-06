@@ -781,16 +781,18 @@ def create_web_app(pool: AccountPool, api_key: str = "", port: int | None = None
 
     @app.post("/api/logs/debug")
     async def api_logs_debug(request: Request):
-        """手机指令调试模式（日志抽屉开关）：开启后手机端原始指令帧与会话
-        全文记入实时日志（gateway.mobile_log_full，含敏感内容，明示提醒）。"""
+        """统一调试开关（🐞 按钮 / 调试栏开关）：开 = 手机端原始指令帧、
+        会话全文、convmsg 载荷、网关全量请求摘要都进调试栏（含敏感内容）。"""
         from .store import load_config, save_config
         on = bool((await request.json()).get("on"))
         cfg = load_config()
         gw = cfg.get("gateway") or {}
         gw["mobile_log_full"] = bool(on)
+        gw["debug"] = bool(on)
         cfg["gateway"] = gw
         save_config(cfg)
-        _log("🐞 调试模式开启：手机端指令原始载荷与会话全文将记入日志"
+        app.state.gw_debug = bool(on)          # 网关运行态同步（不重启即生效）
+        _log("🐞 调试模式开启：手机端原始指令/会话全文/网关全量请求进调试栏"
              "（含敏感内容，用完记得关）" if on else "🐞 调试模式已关闭")
         return _ok({"on": bool(on)})
 

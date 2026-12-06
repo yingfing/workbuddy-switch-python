@@ -1735,10 +1735,11 @@ class TestAutomationConfig(unittest.TestCase):
             r = c.post("/api/logs/debug", json={"on": True}).json()
             self.assertTrue(r["ok"] and r["data"]["on"])
             self.assertTrue(c.get("/api/logs").json()["data"]["mobile_debug"])
-            # 落盘检查：配置文件里 mobile_log_full 已写 true
+            # 落盘检查：配置文件里统一调试开关两个键都已写 true
             import json as _json
             cfg = _json.loads(open(cfg_path, encoding="utf-8").read())
             self.assertTrue(cfg["gateway"]["mobile_log_full"])
+            self.assertTrue(cfg["gateway"]["debug"])
             r = c.post("/api/logs/debug", json={"on": False}).json()
             self.assertFalse(c.get("/api/logs").json()["data"]["mobile_debug"])
             # 日志里要有开/关的提示行
@@ -4831,7 +4832,7 @@ class TestEdgeSync(unittest.TestCase):
         self.assertAlmostEqual(d3, now + 480_000, delta=5_000)
 
     def test_mobile_full_log_toggle(self):
-        """config gateway.mobile_log_full：开→实时日志记手机对话全文；默认关。"""
+        """config gateway.mobile_log_full：开→手机对话全文进调试栏；默认关。"""
         from unittest.mock import patch
         from wbspy.edge_sync import make_default_handlers
 
@@ -4850,7 +4851,9 @@ class TestEdgeSync(unittest.TestCase):
                 return _Doc(), _Resp()
 
         lines: list[str] = []
-        handlers = make_default_handlers(_P(), log=lines.append)
+        entries: list[dict] = []
+        handlers = make_default_handlers(_P(), log=lines.append,
+                                         dbg=entries.append)
         from wbspy.store import load_config, save_config
         cfg = load_config()
         old = (cfg.get("gateway") or {}).get("mobile_log_full")
@@ -4859,9 +4862,13 @@ class TestEdgeSync(unittest.TestCase):
             save_config(cfg)
             handlers["wb:conversations:send"](
                 {"args": [{"text": "用户问的完整句子"}], "requestId": "r"})
-            joined = "\n".join(lines)
-            self.assertIn("问（全文）：用户问的完整句子", joined)
-            self.assertIn("答（全文）：答复全文内容", joined)
+            # 全文进调试栏（dbg 环），实时日志只留摘要
+            full = [e for e in entries
+                    if e.get("path") == "conversations:send:full"]
+            self.assertTrue(full)
+            self.assertIn("问：用户问的完整句子", full[0]["body"])
+            self.assertIn("答：答复全文内容", full[0]["body"])
+            self.assertFalse(any("问（全文）" in l for l in lines))
         finally:
             cfg = load_config()
             if old is None:

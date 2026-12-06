@@ -1829,13 +1829,14 @@ async function loadDebugToDrawer() {
   list.innerHTML = logs.length ? logs.map(e => {
     const bad = e.status >= 400;
     const st = `<span style="color:${bad ? 'var(--bad)' : 'var(--ok)'};font-weight:700">${e.status}</span>`;
+    const body = (e.body || '').split('\n').map(l => `<div class="line">${l}</div>`).join('');
     return `<div class="hcard" style="${bad ? 'border-left:3px solid var(--bad)' : ''}">
       <div class="when">${e.t} · ${st} · ${e.method} ${e.path}${e.ms != null ? ' · ' + e.ms + 'ms' : ''} · 来自 ${e.ip}</div>
       <div class="line">密钥：<code>${e.auth || '—'}</code>${e.ua ? ` · UA：${e.ua}` : ''}</div>
-      ${e.body ? `<div class="line">请求：${e.body}</div>` : ''}
+      ${body}
       ${e.note ? `<div class="line" style="color:${bad ? 'var(--bad)' : 'inherit'}">${e.note}</div>` : ''}
     </div>`;
-  }).join('') : '<div class="empty">暂无调试记录 —— 有客户端调一次网关再看。</div>';
+  }).join('') : '<div class="empty">暂无调试记录 —— 开启调试模式后，网关请求与手机端原始指令都会进这里。</div>';
   if (stick) list.scrollTop = list.scrollHeight;
 }
 async function toggleDebug() {

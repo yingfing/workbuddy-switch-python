@@ -365,8 +365,11 @@ def make_default_handlers(pool, log: Callable[[str], None] = print,
             # 免得客户端满屏红。原错误仍照常写进服务端日志留痕。
             reason = _friendly_upstream_reason(exc)
             log(f"[mobile] 会话失败（已转为回复）：{exc}")
-            if _full_log():
-                log(f"[mobile] 问（全文，送达失败）：{text}")
+            if _full_log() and dbg:
+                dbg({"ip": "mobile", "method": "MOBILE",
+                     "path": "conversations:send:full", "status": 502,
+                     "auth": str(model or "auto"), "ua": "手机指令通道",
+                     "body": f"问（送达失败）：{text}", "note": reason})
             if dbg:
                 dbg({"ip": "mobile", "method": "MOBILE",
                      "path": "conversations:send",
@@ -386,9 +389,12 @@ def make_default_handlers(pool, log: Callable[[str], None] = print,
         except (KeyError, IndexError, TypeError):
             content = str(body)[:500]
         log(f"[mobile] 会话消息：「{doc.label()}」{len(content)} 字")
-        if _full_log():
-            log(f"[mobile] 问（全文）：{text}")
-            log(f"[mobile] 答（全文）：{content}")
+        if _full_log() and dbg:
+            # 调试模式：问/答全文进调试栏（实时日志只留摘要行）
+            dbg({"ip": "mobile", "method": "MOBILE",
+                 "path": "conversations:send:full", "status": 200,
+                 "auth": str(model or "auto"), "ua": "手机指令通道",
+                 "body": f"问：{text}\n答：{content}"})
         if dbg:
             dbg({"ip": "mobile", "method": "MOBILE",
                  "path": "conversations:send", "status": 200,
@@ -958,29 +964,46 @@ class MobileGateway:
         kind = str(data.get("event") or data.get("type") or "message")
         self.log(f"[convmsg] 「{doc.label()}」会话 {cid[:8]}… 事件 {kind}")
         if self._full_log():
-            self.log(f"[convmsg] 载荷：{json.dumps(data, ensure_ascii=False)[:400]}")
+            self._dbg_entry(f"convmsg:{cid[:12]}…", data)
 
     def _full_log(self) -> bool:
-        """config gateway.mobile_log_full：实时日志记明文内容（默认关）。"""
+        """config gateway.mobile_log_full：调试模式记明文内容（默认关）。"""
         from .store import load_config
         try:
             return bool((load_config().get("gateway") or {}).get("mobile_log_full"))
         except Exception:
             return False
 
+    def _dbg_entry(self, path: str, body, status: int = 200,
+                   note: str = "") -> None:
+        """把调试信息送进调试栏环形缓冲（gw 的 dbg 回调；未接则静默跳过）。"""
+        if not self._dbg:
+            return
+        entry = {"ip": "mobile", "method": "MOBILE", "path": path,
+                 "status": status, "auth": "—",
+                 "body": body if isinstance(body, str) else
+                         json.dumps(body, ensure_ascii=False)[:1000],
+                 "ua": "手机指令通道"}
+        if note:
+            entry["note"] = note
+        try:
+            self._dbg(entry)
+        except Exception:
+            pass
+
     def _handle_command(self, ws, doc, cmd: dict, outbox=None) -> None:
         cmd_type = str(cmd.get("type") or "")
         if not cmd_type and cmd.get("replyChannel"):
-            # 无 type 但等回执的帧：记原始载荷（截断），否则日志只剩一个「?」
-            self.log(f"[mobile] 收到无法识别的指令（无 type 字段）："
-                     f"{json.dumps(cmd, ensure_ascii=False)[:200]}")
+            # 无 type 但等回执的帧：实时日志只留一句，原始载荷进调试栏
+            self.log(f"[mobile] 收到无法识别的指令（无 type 字段，见调试栏）")
         if cmd.get("replyChannel"):
             # 收到即记一笔（回执日志只在发布成功后打；手机端转圈时
             # 「收到指令」这行是判断指令是否到达网关的关键线索）
-            self.log(f"[mobile] 收到指令 {cmd_type}（来自「{doc.label()}」）")
+            self.log(f"[mobile] 收到指令 {cmd_type or '（无 type）'}（来自「{doc.label()}」）")
             if self._full_log():
-                # 调试模式：原始指令帧全文照记（手机端发啥就记啥，排障用）
-                self.log(f"[mobile] 原始帧：{json.dumps(cmd, ensure_ascii=False)[:1000]}")
+                # 调试模式：原始指令帧全文进调试栏（手机端发啥就记啥，排障用）
+                self._dbg_entry(f"cmd:{cmd_type or 'unknown'}", cmd,
+                                status=422 if not cmd_type else 200)
         result = self._router.dispatch(cmd)
         result.setdefault("_cmd", cmd_type)
         reply_channel = str(cmd.get("replyChannel") or "")

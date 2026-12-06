@@ -291,6 +291,7 @@ def create_app(pool: AccountPool, api_key: str = "") -> FastAPI:
         from .store import save_config
         cfg = load_config()
         cfg.setdefault("gateway", {})["debug"] = on
+        cfg["gateway"]["mobile_log_full"] = on   # 统一调试开关：手机侧同开
         save_config(cfg)
         _gw_log(f"调试日志已{'开启' if on else '关闭'}（配置已落盘）")
         return {"ok": True, "data": {"on": on}}
