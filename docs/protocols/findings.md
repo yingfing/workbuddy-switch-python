@@ -3,6 +3,12 @@
 > 本文汇总「白盒逆向」相对「黑盒实测」**新增或纠正**的结论。
 > 每条标注影响面与建议动作，供后续排期。
 
+> **实现状态（2026-12-06 已落地）**：
+> ① Connection-Id 响应头采集 —— ✅ 已实现
+> ② DELETE 主动关闭 —— ✅ 已实现
+> ③ loadSession 会话恢复 —— ✅ 已实现并实测验证
+> 详见文末「七、落地记录」。
+
 ## 一、必须修正（影响正确性）
 
 ### 1.1 `Acp-Connection-Id` 应取服务端回传值
@@ -107,3 +113,39 @@ grep -o 'session/update' main.js | wc -l
 - 插件安装的完整握手
 - `message/resolve` 的语义
 - 云盘上传的分片协议
+
+## 七、落地记录
+
+三条修正已合入 `wbspy/acp_agent.py`，实测通过。
+
+### 7.1 改动点
+
+| 修正 | 实现 | 开关 |
+|---|---|---|
+| Connection-Id / token 取自响应头 | `reader()` 读 `Acp-Connection-Id`、`acp-session-token`，写入 `conn` 字典；`post()` 改用该值 | 无（缺失自动回退） |
+| DELETE 关闭连接 | `_close_connection()`，`finally` 中调用，5s 超时 | 无（失败只记日志） |
+| loadSession 恢复历史 | `run()` 中 `conv_id` 非空时先试 `loadSession`，失败回退 `session/new` | `WBSPY_ACP_RESUME=0` 可关 |
+
+### 7.2 实测验证
+
+```python
+# 首轮：新会话
+r1 = agent.run("只回答两个字：收到")
+# → reply="收到"  conv=2129533109031993344
+
+# 次轮：复用同一会话，问完全不同的问题
+r2 = agent.run("我刚才让你回答的那两个字是什么？只回答那两个字。",
+               conv_id="2129533109031993344")
+# → reply="收到"   ← 上下文成功恢复
+```
+
+第二轮能准确答出首轮内容，证明 `loadSession` 生效。**在此之前每次
+`session/new` 都开新会话，第二轮不可能知道「收到」。**
+
+### 7.3 遗留
+
+- `Acp-Connection-Id` 响应头：实测服务端**有回传**，但值与客户端提案值相同的情况
+  未穷尽验证（不排除上游直接回显）。
+- DELETE 的实际效果（服务端是否立即释放）需看服务端连接数指标，暂无观测手段。
+- `loadSession` 在**跨账号**场景必然失败（会话严格绑账号），调用方需保证
+  `conv_id` 与账号匹配。

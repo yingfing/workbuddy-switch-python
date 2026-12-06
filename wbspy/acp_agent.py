@@ -32,6 +32,19 @@ UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36")
 CONVERSATION_ORIGINS = "agents,workbuddy-mp,workbuddy-app,openapi,workbuddy-deploy"
 SSE_READY_WAIT = 3.0
+# 复用会话时用 loadSession 恢复历史（否则上下文不连续）。
+# 上游若不支持该方法会自动回退 session/new，可安全开启。
+RESUME_CONVERSATION = (__import__("os").environ.get(
+    "WBSPY_ACP_RESUME", "1") != "0")
+
+
+def _agent_log(msg: str) -> None:
+    """ACP 驱动侧的诊断日志（始终不影响主流程）。"""
+    try:
+        import logging
+        logging.getLogger("wbspy.acp").info(msg)
+    except Exception:                                # noqa: BLE001
+        pass
 
 
 class AcpError(Exception):
@@ -107,10 +120,23 @@ class AcpAgent:
         conn_id = str(uuid.uuid4())
         evq: queue.Queue = queue.Queue()
 
+        # 服务端在 SSE 响应头回传权威 Connection-Id（白盒逆向，见
+        # docs/protocols/acp-client.md §2.3）。客户端自生成的 UUID 只是
+        # 提案值，拿到响应头后必须切换；缺失时回退到提案值以保持兼容。
+        conn = {"id": conn_id, "token": stok, "ready": threading.Event()}
+
         def reader():
             try:
                 resp = self.http.get(link, headers=self._acp_headers(stok, conn_id),
                                      stream=True, timeout=(10, max_wait + 60))
+                srv_id = (resp.headers.get("Acp-Connection-Id") or "").strip()
+                if srv_id:
+                    conn["id"] = srv_id
+                # 服务端可下发新 session JWT，静默替换（§2.4）。
+                new_tok = (resp.headers.get("acp-session-token") or "").strip()
+                if new_tok:
+                    conn["token"] = new_tok
+                conn["ready"].set()
                 evq.put(("http", resp.status_code))
                 if resp.status_code != 200:
                     return
@@ -118,13 +144,17 @@ class AcpAgent:
                     if line and line.startswith("data:"):
                         evq.put(("data", line[5:].strip()))
             except Exception as exc:                     # noqa: BLE001
+                conn["ready"].set()
                 evq.put(("err", repr(exc)))
 
         threading.Thread(target=reader, daemon=True).start()
+        # 建连完成（拿到响应头）再发 RPC，避免 POST 早于连接注册。
+        # 超时则继续——服务端可能慢，后续 _rpc_wait 会给出真正的失败原因。
+        conn["ready"].wait(SSE_READY_WAIT * 3)
         time.sleep(SSE_READY_WAIT)
 
         def post(obj: dict) -> requests.Response:
-            h = self._acp_headers(stok, conn_id)
+            h = self._acp_headers(conn["token"], conn["id"])
             h["x-request-id"] = uuid.uuid4().hex
             return self.http.post(link, headers=h, json=obj, timeout=90)
 
@@ -136,24 +166,48 @@ class AcpAgent:
             "clientInfo": {"name": "wbspy-agent", "version": "0.2.83"}}})
         time.sleep(2.0)
 
-        # session/new → sessionId（从 SSE 的 JSON-RPC 响应取）
+        # 会话建立：优先 loadSession 恢复历史，失败再 session/new。
+        # 复用会话（显式传 conv_id）时走 loadSession 才能续上下文，
+        # 否则每次都开新会话、多轮对话不连续（见 docs/protocols/findings.md §2.2）。
         prompt_id = 3
-        sess_id = self._rpc_wait(post, evq, 2, {
-            "jsonrpc": "2.0", "id": 2, "method": "session/new",
-            "params": {"cwd": info.get("cwd") or "/workspace",
-                       "mcpServers": []}},
-            lambda j: (j.get("result") or {}).get("sessionId")
-            or (j.get("params") or {}).get("sessionId"),
-            wait=max_wait / 2)
+        pick_sess = (lambda j: (j.get("result") or {}).get("sessionId")
+                     or (j.get("params") or {}).get("sessionId"))
+        sess_id = None
+        if conv_id and RESUME_CONVERSATION:
+            sess_id = self._rpc_wait(post, evq, 2, {
+                "jsonrpc": "2.0", "id": 2, "method": "loadSession",
+                "params": {"sessionId": cid,
+                           "cwd": info.get("cwd") or "/workspace",
+                           "mcpServers": []}}, pick_sess, wait=max_wait / 2)
+            if sess_id:
+                _agent_log(f"[acp] 会话 {cid[:12]}… 已恢复历史（loadSession）")
+        if not sess_id:
+            sess_id = self._rpc_wait(post, evq, 2, {
+                "jsonrpc": "2.0", "id": 2, "method": "session/new",
+                "params": {"cwd": info.get("cwd") or "/workspace",
+                           "mcpServers": []}}, pick_sess, wait=max_wait / 2)
         if not sess_id:
             raise AcpError("session/new", "未从 SSE 收到 sessionId", 504)
 
         # session/prompt → 等结果行（id 匹配）并聚合 message chunk
-        reply, thought, tools = self._prompt_wait(
-            post, evq, prompt_id, sess_id, prompt, on_event,
-            wait=max_wait)
+        try:
+            reply, thought, tools = self._prompt_wait(
+                post, evq, prompt_id, sess_id, prompt, on_event,
+                wait=max_wait)
+        finally:
+            # 主动关闭服务端连接（§4）。不关的话服务端要等超时回收，
+            # 高频派任务会攒下僵尸连接，可能触发上游限流。
+            self._close_connection(link, conn["token"], conn["id"])
         return {"reply": reply, "thought": thought, "tools": tools,
                 "conversation_id": cid, "session_id": sess_id}
+
+    def _close_connection(self, link: str, stok: str, conn_id: str) -> None:
+        """DELETE {link} 主动回收连接，5 秒超时，失败只记日志不阻塞。"""
+        try:
+            self.http.delete(link, headers=self._acp_headers(stok, conn_id),
+                             timeout=5)
+        except Exception as exc:                         # noqa: BLE001
+            _agent_log(f"[acp] 关闭连接失败（忽略）：{type(exc).__name__}: {exc}")
 
     def _acp_headers(self, stok: str, conn_id: str) -> dict:
         return {"Authorization": f"Bearer {stok}",
