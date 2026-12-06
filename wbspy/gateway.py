@@ -403,6 +403,49 @@ def create_app(pool: AccountPool, api_key: str = "") -> FastAPI:
     def healthz() -> dict:
         return {"ok": True, "accounts": pool.status()}
 
+    @app.get("/v1/wb/conversations")
+    def wb_conversations(request: Request) -> JSONResponse:
+        """只读：各账号在 WorkBuddy 的云端对话列表（console 面）。
+
+        每个有 consoleToken 的账号各拉一页；?uid=<账号uid前缀或全量> 过滤
+        单个账号，?size=N 每账号条数（默认 20）。只 GET 不写——发起对话
+        以后再说。单账号失败不影响其余账号（errors 里留痕）。
+        """
+        from .acp_agent import AcpAgent, pick_agent_doc
+        uid_filter = (request.query_params.get("uid") or "").lower()
+        try:
+            size = max(1, min(int(request.query_params.get("size") or 20), 100))
+        except ValueError:
+            size = 20
+        out, errors = [], []
+        for doc in list(pool.documents.values()):
+            raw = getattr(doc, "raw", {}) or {}
+            uid = str(getattr(doc, "uid", "") or
+                      ((raw.get("account") or {}).get("uid") or ""))
+            if uid_filter and uid_filter not in uid.lower():
+                continue
+            if not ((raw.get("auth") or {}).get("consoleToken")):
+                errors.append({"uid": uid[:12], "error": "无 consoleToken（未短信授权）"})
+                continue
+            try:
+                convs = AcpAgent(doc).list_conversations(size)
+            except Exception as exc:                  # noqa: BLE001
+                errors.append({"uid": uid[:12], "error": repr(exc)})
+                continue
+            out.append({
+                "uid": uid,
+                "nickname": (raw.get("account") or {}).get("nickname") or "",
+                "conversations": [{
+                    "id": c.get("id"),
+                    "title": c.get("title") or c.get("name"),
+                    "updated_at": c.get("updatedAt") or c.get("updated_at"),
+                    "agent": bool(c.get("link")),   # 有 link 即 ACP 智能体会话
+                } for c in convs],
+            })
+        return JSONResponse({"object": "list", "count": len(out),
+                             "accounts": out,
+                             "errors": errors or None})
+
     @app.get("/v1/models")
     def models(authorization: str = Header("")) -> dict:
         now = time.time()

@@ -6728,3 +6728,49 @@ class TestAgentRoute(unittest.TestCase):
                            headers={"X-Agent-Model": ""})
             kwargs = fake.call_args
             self.assertIn("hy4flash", str(kwargs))
+
+
+class TestWbConversationsRoute(unittest.TestCase):
+    """只读对话列表：/v1/wb/conversations。"""
+
+    def _doc(self, uid="u-1", console=True):
+        from wbspy.document import Document
+        raw = {"account": {"uid": uid, "nickname": "号" + uid[-3:]},
+               "auth": {"token": "t", "expiresAt": 9999999999999,
+                        "domain": "www.workbuddy.cn"}}
+        if console:
+            raw["auth"]["consoleToken"] = "ct"
+        return Document(raw=raw, uid=uid, token="t")
+
+    def test_lists_per_account_and_masks_failures(self):
+        from unittest.mock import patch, MagicMock
+        from wbspy.pool import AccountPool
+        pool = AccountPool([self._doc("u-ok"), self._doc("u-no", console=False)])
+        c, _app = _gw_client(pool)
+        fake = MagicMock(return_value=[{"id": "c9", "title": "建站任务",
+                                        "updatedAt": "2026-12-05", "link": "x"}])
+        with patch("wbspy.acp_agent.AcpAgent.list_conversations", fake), \
+             patch("wbspy.acp_agent.AcpAgent.__init__", lambda self, d, **k: None):
+            r = c.get("/v1/wb/conversations")
+        self.assertEqual(r.status_code, 200)
+        body = r.json()
+        self.assertEqual(body["count"], 1)          # 无授权账号只进 errors
+        acc = body["accounts"][0]
+        self.assertEqual(acc["uid"], "u-ok")
+        self.assertTrue(acc["conversations"][0]["agent"])
+        self.assertIn("consoleToken", body["errors"][0]["error"])
+        self.assertEqual(fake.call_args.args[-1], 20)   # 默认 size
+
+    def test_uid_filter_and_size(self):
+        from unittest.mock import patch, MagicMock
+        from wbspy.pool import AccountPool
+        pool = AccountPool([self._doc("u-ok")])
+        c, _app = _gw_client(pool)
+        with patch("wbspy.acp_agent.AcpAgent.list_conversations",
+                   MagicMock(return_value=[])), \
+             patch("wbspy.acp_agent.AcpAgent.__init__",
+                   lambda self, d, **k: None):
+            r = c.get("/v1/wb/conversations?uid=bad")
+            self.assertEqual(r.json()["count"], 0)
+            r = c.get("/v1/wb/conversations?uid=u-ok&size=5")
+            self.assertEqual(r.json()["count"], 1)
