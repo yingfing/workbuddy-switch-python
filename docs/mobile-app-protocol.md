@@ -134,3 +134,18 @@ AOT 静态（libapp.so 字符串）：
 - 探针实测补充：`login_method` 白名单 = `{phone, qq, oneid, ioa, apple}`（apple 为文档未记载值）；phone 需 `phone + sms_code`，其余四个均需一次性 OAuth code——**端点不读 Authorization 头**，Bearer token 换 console 权限的任何姿势均不存在
 
 剩余路径：抓包/Frida 提取 App 自身凭据（重，暂缓）。现状（短信 28 天 + refresh 自动续期）为最省事方案。
+
+### 9.6 console 票覆盖推理面 + 智能体驱动调研收尾（2026-12-06，部署机实测）
+
+**console 票（短信换的 azp=console）覆盖推理面：成立（2/3）**
+- ✅ `GET /v2/enterprises/personal/models` → 200（agents、commands 列表）
+- ✅ `GET /v2/activity/growth/tasks` → 200（积分任务）
+- ⚠️ `GET /v3/config` → 400 `check ua, get coding copilot version error`：UA 校验，非权限
+- 含义：「短信一次登录」架构可行；扫码登录可降级为兜底。**聊天推理端点（chat completions）未测**，架构改造前必须先补这一测。
+- 实测环境：手机号 186****5681 短信授权 → consoleToken 落「workbuddy专用」账号，有效期至 2027-01。
+
+**智能体驱动：未证实，搁置**
+- 会话可建/删（200），但 REST 发消息（`/messages`、`/send`）全 404
+- 会话详情含 `e2bEndpoint`/`e2bDataEndpoint`（agentos runtime）、`acpBackend=sandbox_gateway`
+- `/acp` + SSE + `Acp-Connection-Id` 机制位于 www.codebuddy.cn 域名下——结合 `/v3/config` 的 coding copilot 报错，判定为 **CodeBuddy Playground/IDE 补全通道**，非 WorkBuddy 智能体驱动接口
+- 教训：破解类结论以「业务请求成功发出」为准绳，端点存在 ≠ 可驱动
