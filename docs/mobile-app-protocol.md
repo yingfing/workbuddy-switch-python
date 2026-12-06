@@ -135,7 +135,7 @@ AOT 静态（libapp.so 字符串）：
 
 剩余路径：抓包/Frida 提取 App 自身凭据（重，暂缓）。现状（短信 28 天 + refresh 自动续期）为最省事方案。
 
-### 9.6 console 票覆盖推理面 + 智能体驱动调研收尾（2026-12-06，部署机实测）
+### 9.6 console 票覆盖推理面 + 智能体驱动打通（2026-12-06，部署机实测 + 抓包）
 
 **console 票（短信换的 azp=console）覆盖推理面：成立（2/3）**
 - ✅ `GET /v2/enterprises/personal/models` → 200（agents、commands 列表）
@@ -144,11 +144,20 @@ AOT 静态（libapp.so 字符串）：
 - 含义：「短信一次登录」架构可行；扫码登录可降级为兜底。**聊天推理端点（chat completions）未测**，架构改造前必须先补这一测。
 - 实测环境：手机号 186****5681 短信授权 → consoleToken 落「workbuddy专用」账号，有效期至 2027-01。
 
-**智能体驱动：未证实，搁置**
-- 会话可建/删（200），但 REST 发消息（`/messages`、`/send`）全 404
-- 会话详情含 `e2bEndpoint`/`e2bDataEndpoint`（agentos runtime）、`acpBackend=sandbox_gateway`
-- `/acp` + SSE + `Acp-Connection-Id` 机制位于 www.codebuddy.cn 域名下——结合 `/v3/config` 的 coding copilot 报错，判定为 **CodeBuddy Playground/IDE 补全通道**，非 WorkBuddy 智能体驱动接口
-- 教训：破解类结论以「业务请求成功发出」为准绳，端点存在 ≠ 可驱动
+**智能体驱动：已打通（2026-12-06 晚，抓包+实测修正上一版结论）**
+
+> 上一版判「未证实、搁置」是**误判**。经 Reqable 抓包定位到真实通道后，ACP 全链路已跑通。
+
+- 真实通道**不是 REST `/messages`**，而是 **ACP（Agent Client Protocol）over SSE + JSON-RPC 2.0**，端点在 `{port}-{会话id}.workbuddy.agentos-worker.net`（65225 控制面 / 49983 数据面）
+- 完整链路（均已实测 200/202）：
+  1. `GET /console/as/conversations/{id}/session`（Bearer consoleToken）→ 返回 `token`(session JWT)、`link`(ACP 端点)、`cwd`
+  2. `GET {link}` 建 SSE 长连接，头需 `acp-connection-id`(客户端自生成 UUID) + `x-teams-mode: true` + `Accept: application/json, text/event-stream`
+  3. `POST {link}` → `initialize` / `session/new` / `session/prompt`，结果经 SSE 推回
+- 实测收到 `agent_thought_chunk`、`agent_message_chunk`（真实回复「好的」）、`tool_call`、`artifact`
+- agent 自报能力：`loadSession`、`elicitation.{form,url}`、`session/steer`、`session/queue_{enqueue,list,delete,move,send_now}`
+- 四个坑：`acp-connection-id` 客户端自生成；`Accept` 必须两种都收；**必须先建 SSE 再 POST**（否则 `connection not found`）；ACP 只认 session JWT（`aud=sandbox-gateway`），consoleToken 直调 401
+- 会话跨账号严格隔离：他人会话 `GET .../session` → `403 code=14287 conversation access denied`
+- 详细文档见 `docs/acp-agent-drive.md`
 
 ### 9.7 单登录架构定案 + 消息通道枚举收尾（2026-12-06）
 
