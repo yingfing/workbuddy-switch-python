@@ -970,6 +970,10 @@ class MobileGateway:
 
     def _handle_command(self, ws, doc, cmd: dict, outbox=None) -> None:
         cmd_type = str(cmd.get("type") or "")
+        if not cmd_type and cmd.get("replyChannel"):
+            # 无 type 但等回执的帧：记原始载荷（截断），否则日志只剩一个「?」
+            self.log(f"[mobile] 收到无法识别的指令（无 type 字段）："
+                     f"{json.dumps(cmd, ensure_ascii=False)[:200]}")
         if cmd.get("replyChannel"):
             # 收到即记一笔（回执日志只在发布成功后打；手机端转圈时
             # 「收到指令」这行是判断指令是否到达网关的关键线索）
