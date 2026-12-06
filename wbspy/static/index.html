@@ -1535,9 +1535,9 @@ async function loadCredits(btn) {
       const c = row.credits || {};
       const exp = c.nearest_expiry
         ? `<span class="tag">最快 ${new Date(c.nearest_expiry).toLocaleDateString()} 到期</span>` : '';
-      const t = typeof c.total === 'number' ? c.total : 0;
-      const low = t < _thr;
-      cell.innerHTML = `<b style="${low ? 'color:var(--bad)' : ''}">${t}</b> 积分 ${exp}${low ? t("k11ee9f") : ''}`;
+      const total = typeof c.total === 'number' ? c.total : 0;
+      const low = total < _thr;
+      cell.innerHTML = `<b style="${low ? 'color:var(--bad)' : ''}">${total}</b> 积分 ${exp}${low ? t("k11ee9f") : ''}`;
       cell.title = (c.packages || []).map(p =>
         `${p.name}: 剩 ${p.remain}/${p.size}${p.monthly ? t("t9c1bab") : ''}`).join('\n') || t("ke55bb0");
     }

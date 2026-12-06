@@ -610,14 +610,15 @@ def _apply_tarball(tar_path: Path, tag: str, repo: Path,
         os.rename(backup, repo)
         raise RuntimeError(f"切换失败已回滚旧版：{exc}") from exc
     shutil.rmtree(backup, ignore_errors=True)
-    _align_git(repo, ref)
+    return _align_git(repo, ref)
 
 
-def _align_git(repo: Path, ref: str | None) -> None:
+def _align_git(repo: Path, ref: str | None) -> bool:
     """下载替换绕过了 git：尽力 fetch + reset 把 HEAD 对齐到刚替换的内容，
-    让 git 状态自洽（失败不影响本次使用，下次 pull 挡路会自动清理重试）。"""
+    让 git 状态自洽（失败不影响本次使用，下次 pull 挡路会自动清理重试）。
+    返回是否对齐成功——调用方据此如实汇报（否则「更新完成」会误导排障）。"""
     if not ref or not (repo / ".git").exists():
-        return
+        return False
     print("  · 对齐 git 历史到新版本……", flush=True)
     try:
         f = subprocess.run(["git", "fetch", "origin", ref], cwd=repo,
@@ -628,10 +629,11 @@ def _align_git(repo: Path, ref: str | None) -> None:
             subprocess.run(["git", "reset", "--hard", "-q", "FETCH_HEAD"],
                            cwd=repo, capture_output=True, timeout=30)
             print("    ✓ git HEAD 已对齐，之后 git pull 恢复正常")
-            return
+            return True
     except Exception:                              # noqa: BLE001
         pass
     print("    ⚠ fetch 未成（不影响本次使用）；下次 git pull 挡路会自动清理重试")
+    return False
 
 
 def _try_restart() -> bool:
@@ -728,12 +730,15 @@ def apply_update(assume_yes: bool = False, repo: Path | None = None) -> int:
                 prefer = guard.active and dl_ip or None
                 chan = _download_tarball(ref, tar_path, prefer_ip=prefer)
                 print(f"  ✓ 下载完成（通道：{chan}）")
-                _apply_tarball(tar_path, target, repo,
+                aligned = _apply_tarball(tar_path, target, repo,
                                strict=bool(r["update_available"]), ref=ref)
             except RuntimeError as exc:
                 print(f"✗ 下载兜底也失败：{exc}")
                 print(f"  可手动打开发布页：{RELEASE_PAGE}")
                 return 2
-    print(f"[5/5] 更新到 {target} 完成（.git 保留，后续仍可用 git pull）")
+    print(f"[5/5] 文件已更新到 {target}"
+          + ("（git HEAD 已对齐，版本/commit 校验均可看到新值）" if aligned
+             else "（注意：.git 未对齐——本地 commit 校验仍显示旧值，"
+                  "属预期现象而非更新失败；下次 git pull 会自动对齐）"))
     _try_restart()
     return 0
