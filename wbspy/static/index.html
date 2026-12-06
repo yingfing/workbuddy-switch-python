@@ -139,6 +139,10 @@ a{color:var(--accent);text-decoration:none}
 .ldHead{display:flex;align-items:center;gap:8px;margin-bottom:10px}
 .ldHead b{font-size:14px}
 .ldHead .tag{color:var(--dim);font-size:11px;flex:1}
+.helpQ{display:inline-block;width:14px;height:14px;line-height:13px;text-align:center;
+  border-radius:50%;border:1px solid var(--line);color:var(--dim);font-size:10px;
+  cursor:help;margin-left:3px;font-weight:400}
+.helpQ:hover{color:var(--text);border-color:var(--dim)}
 #dbgModeBtn.on{color:#fff;background:#c0392b;border-color:#c0392b}
 .ldTabs{display:flex;gap:6px;margin-bottom:10px}
 .ldTabs button{background:transparent;border:1px solid transparent;color:var(--dim);
@@ -365,7 +369,7 @@ th{text-transform:uppercase;font-size:10.5px;letter-spacing:.6px}
         <span class="qmark" data-tip="取号策略说明：<b>轮换</b> = 每次请求轮流用号；<b>按优先级</b> = 固定用排最前的账号，积分烧穿阈值自动换积分最高的，直到全部低于阈值（组间互不影响）；<b>均衡负载</b> = 按各号剩余额度摊派。先<b>查询余额</b>再启用降级更准。表格首列可拖动调整组内优先级。" tabindex="0">?</span>
       </div>
       <table id="accTable"><thead><tr>
-        <th style="width:24px" title="拖动调整优先级（仅同渠道同地区内）"></th><th data-i18n="t3fea7c">状态</th><th data-i18n="t7035c6">账号</th><th data-i18n="tebee05">渠道</th><th data-i18n="t2560b3">地区</th><th>API</th><th data-i18n="te05e6f">余额</th><th data-i18n="t4b2fa8">云端</th><th data-i18n="t2b6bc0">操作</th>
+        <th style="width:24px" title="拖动调整优先级（仅同渠道同地区内）"></th><th data-i18n="t3fea7c">状态</th><th data-i18n="t7035c6">账号</th><th data-i18n="tebee05">渠道</th><th data-i18n="t2560b3">地区</th><th>API</th><th data-i18n="te05e6f">余额</th><th data-i18n="t4b2fa8">云端 <span onclick="event.stopPropagation();cloudAuthHelp()" class="helpQ" title="云端授权说明">?</span></th><th data-i18n="t2b6bc0">操作</th>
       </tr></thead><tbody></tbody></table>
       <div class="empty" id="accEmpty" hidden data-i18n="kbb30a3">账号库为空，去「登录」页添加账号</div>
     </div>
@@ -1422,9 +1426,14 @@ async function loadAccounts() {
     <td>${a.label}</td><td>${a.channel || a.domain || '—'}</td><td>${_regionText(a)}</td>
     <td>${a.api_ready ? '✓' : '—'}</td>
     <td id="${qid(a.uid)}">${cred}</td>
-    <td>${a.console_ready
-      ? '<span class="tag" style="color:var(--ok,#2a9d5c)">云端✓</span>'
-      : `<button class="btn sm ghost" onclick="cloudAuth('${a.uid}','${a.label}')">云端授权</button>`}</td>
+    <td>${(() => {
+      // 云端授权仅 workbuddy 渠道支持（官方会话 azp=console 通道）；其他渠道无从谈起
+      const wb = (a.channel_id || '').startsWith('workbuddy');
+      if (!wb) return '<span style="color:var(--dim)">—</span>';
+      return a.console_ready
+        ? '<span class="tag" style="color:var(--ok,#2a9d5c)">云端✓</span>'
+        : `<button class="btn sm ghost" title="官方会话只读权限（短信验证换 console token，28 天自动续期）；不授权不影响聊天推理" onclick="cloudAuth('${a.uid}','${a.label}')">云端授权</button>`;
+    })()}</td>
     <td><button class="btn sm bad" onclick="rmAccount('${a.uid}','${a.domain || ''}')">移除</button></td>
   </tr>`;
   };
@@ -1543,6 +1552,13 @@ async function rmAccount(uid, domain) {
 }
 
 // -- 云端会话授权（短信验证码换 azp=console token） --------------------------
+function cloudAuthHelp() {
+  alert('云端授权 = 官方会话只读权限（azp=console 通道）\n\n'
+    + '· 用途：在「官方会话」屏只读浏览手机 App 产生的官方对话\n'
+    + '· 授权方式：输入手机号收官方验证码，换一份 console token（和扫码登录是两份独立凭据）\n'
+    + '· 有效期：约 28 天，到期自动续期，一般不用再发短信\n'
+    + '· 不授权的影响：聊天/推理完全不受影响，只是官方会话屏看不到内容');
+}
 async function cloudAuth(uid, label) {
   const phone = prompt(`给账号「${label}」做云端会话授权\n输入手机号（将收到官方验证码）：`);
   if (!phone) return;

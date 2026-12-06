@@ -347,6 +347,7 @@ def create_web_app(pool: AccountPool, api_key: str = "", port: int | None = None
                 "api_ready": d.api_ready, "protected": d.protected_token,
                 "expires_at": d.token_expires_at, "domain": d.domain,
                 "channel": d.channel_name,
+                "channel_id": d.channel_id,
                 # 分组键：同渠道同地区才允许拖拽排序（优先级只组内生效）
                 "group": f"{d.channel_id or '?'}:{d.region or ''}",
                 # 「查询余额」落盘的积分缓存（None = 从未查询）
