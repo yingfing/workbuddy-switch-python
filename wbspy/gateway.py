@@ -26,6 +26,7 @@ from typing import Any, Iterator
 
 from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.responses import JSONResponse, StreamingResponse
+from starlette.concurrency import run_in_threadpool
 
 from . import aggregate, convert
 from .context_budget import trim as trim_context
@@ -481,6 +482,14 @@ def create_app(pool: AccountPool, api_key: str = "") -> FastAPI:
                         _gw_log(f"聚合渠道目录刷新失败（忽略）：{type(exc).__name__}: {exc}")
                 app.state.model_cache = rows
                 app.state.model_cached_at = now
+        # ACP 智能体驱动伪模型（DSH subagent 入口）：有无可用账号决定显隐
+        if any(((getattr(d, "raw", {}) or {}).get("auth") or {}).get("consoleToken")
+               for d in pool.documents.values()):
+            app.state.model_cache.append({
+                "id": "agent", "object": "model", "created": int(now),
+                "owned_by": "wbspy-acp",
+                "name": "WorkBuddy 智能体（ACP subagent）",
+                "input": ["text"]})
         return {"object": "list", "data": app.state.model_cache}
 
     def _aggregate_chat(raw: dict) -> Any:
@@ -622,6 +631,72 @@ def create_app(pool: AccountPool, api_key: str = "") -> FastAPI:
             "wbspy": {"upstream_error": code},
         })
 
+    async def _agent_chat(raw: dict, model: str, request: Request) -> Any:
+        """ACP 智能体驱动路由：把官方智能体包成 OpenAI 兼容响应（非流式）。
+
+        model="agent" 自动建新会话；model="agent:<会话id>" 复用指定会话；
+        头 X-Agent-Conversation 优先级最高。任务 = messages 最后一条 user
+        内容；可选头 X-Agent-Timeout 覆盖等待上限（秒，默认 240）。
+        """
+        from .acp_agent import AcpAgent, AcpError, pick_agent_doc
+        msgs = raw.get("messages") or []
+        prompt = ""
+        for m in reversed(msgs):
+            if isinstance(m, dict) and m.get("role") == "user":
+                prompt = str(m.get("content") or "")
+                break
+        if not prompt:
+            return JSONResponse({"error": {"message": "agent 路由需要至少一条 "
+                                           "user 消息作为任务。", "type": "invalid_request"}},
+                                status_code=400)
+        doc = pick_agent_doc(list(pool.documents.values()))
+        if doc is None:
+            return JSONResponse({"error": {"message":
+                "账号池没有云端授权账号（consoleToken），先在面板做短信授权。",
+                "type": "agent_no_account"}}, status_code=428)
+        conv = (request.headers.get("x-agent-conversation")
+                or (model.split(":", 1)[1] if ":" in model else "")) or None
+        try:
+            max_wait = float(request.headers.get("x-agent-timeout") or 240)
+        except ValueError:
+            max_wait = 240.0
+        _gw_log(f"[agent] DSH 派任务：{prompt[:60]}…（会话 {conv or '新'}，"
+                f"账号 {doc.uid[:8]}…）")
+        agent = AcpAgent(doc)
+        try:
+            result = await run_in_threadpool(agent.run, prompt, conv, max_wait)
+        except AcpError as exc:
+            LEDGER.record(model=model, error="agent_drive", account=doc.uid[:12])
+            return JSONResponse({"error": {"message": f"ACP 驱动失败：{exc}",
+                                           "type": "agent_drive"}},
+                                status_code=exc.status
+                                if 400 <= exc.status < 600 else 502)
+        LEDGER.record(model=model, account=doc.uid[:12],
+                      prompt_tokens=estimate_tokens(msgs),
+                      completion_tokens=len(result["reply"]) // 3)
+        _gw_log(f"[agent] 任务完成（{len(result['tools'])} 次工具调用，"
+                f"回复 {len(result['reply'])} 字）")
+        body = {
+            "id": f"chatcmpl-agent-{result['session_id'][:12]}",
+            "object": "chat.completion",
+            "created": int(time.time()),
+            "model": model,
+            "choices": [{"index": 0, "finish_reason": "stop", "message": {
+                "role": "assistant", "content": result["reply"]}}],
+            "usage": {"prompt_tokens": estimate_tokens(msgs),
+                      "completion_tokens": len(result["reply"]) // 3,
+                      "total_tokens": estimate_tokens(msgs)
+                      + len(result["reply"]) // 3},
+            # wbspy 扩展：DSH 可读这些字段拿到会话/过程信息
+            "agent": {"conversation_id": result["conversation_id"],
+                      "session_id": result["session_id"],
+                      "tools": result["tools"][:50],
+                      "thought": result["thought"][:2000]},
+        }
+        return JSONResponse(body, headers={
+            "X-Agent-Conversation": result["conversation_id"],
+            "X-Wbspy-Account": doc.uid[:12]})
+
     @app.post("/v1/chat/completions")
     async def chat_completions(request: Request, authorization: str = Header("")) -> Any:
         try:
@@ -641,6 +716,12 @@ def create_app(pool: AccountPool, api_key: str = "") -> FastAPI:
                 import hashlib
                 seed = json.dumps(msgs[:2], ensure_ascii=False, default=str)[:2000]
                 session = "auto:" + hashlib.sha1(seed.encode("utf-8")).hexdigest()[:16]
+
+        # ── 路由零：ACP 智能体驱动（model=agent / agent:<会话id>）──────────
+        # DSH subagent 用法：OpenAI 格式 chat/completions，model="agent"；
+        # 头 X-Agent-Conversation 可复用会话；取最后一条 user 消息当任务。
+        if model == "agent" or model.startswith("agent:"):
+            return await _agent_chat(raw, model, request)
 
         # ── 路由一：聚合渠道 <provider>/<model> ─────────────────────────────
         if "/" in model and not model.startswith(("workbuddy:", "cn:", "global:")):

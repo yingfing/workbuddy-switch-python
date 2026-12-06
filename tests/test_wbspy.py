@@ -6644,3 +6644,67 @@ class TestChannelHide(unittest.TestCase):
                                     json={"disabled": ["nope"]}).status_code, 400)
             self.assertEqual(c.post("/api/settings/channel-hide",
                                     json={"disabled": "zcode"}).status_code, 400)
+
+
+class TestAgentRoute(unittest.TestCase):
+    """ACP 智能体驱动路由（model=agent）：DSH subagent 的 OpenAI 兼容入口。"""
+
+    def _doc(self, uid="u-acp", console=True):
+        from wbspy.document import Document
+        raw = {"account": {"uid": uid, "nickname": "ACP号"},
+               "auth": {"token": "t1", "expiresAt": 9999999999999,
+                        "domain": "www.workbuddy.cn"}}
+        if console:
+            raw["auth"]["consoleToken"] = "ct"
+        return Document(raw=raw, uid=uid, token="t1")
+
+    def test_agent_route_happy_path(self):
+        """/v1/chat/completions model=agent：调 AcpAgent.run 并包成 OpenAI 响应。"""
+        import json as _json
+        from unittest.mock import patch, MagicMock
+        from wbspy.pool import AccountPool
+        pool = AccountPool([self._doc()])
+        c, _app = _gw_client(pool)
+        fake = MagicMock(return_value={"reply": "好的，任务完成", "thought": "思考",
+                                       "tools": ["列目录"],
+                                       "conversation_id": "c1", "session_id": "s1"})
+        with patch("wbspy.acp_agent.AcpAgent.run", fake), \
+             patch("wbspy.acp_agent.AcpAgent.__init__", lambda self, doc, **k: None):
+            r = c.post("/v1/chat/completions",
+                       json={"model": "agent", "stream": False,
+                             "messages": [{"role": "user", "content": "帮我建个文件"}]})
+        self.assertEqual(r.status_code, 200)
+        body = r.json()
+        self.assertEqual(body["choices"][0]["message"]["content"], "好的，任务完成")
+        self.assertEqual(body["agent"]["conversation_id"], "c1")
+        self.assertIn("列目录", str(body["agent"]["tools"]))
+        self.assertEqual(r.headers.get("X-Agent-Conversation"), "c1")
+
+    def test_agent_route_requires_console_token(self):
+        """没有云端授权账号：428 + 明确指引（不 500）。"""
+        from wbspy.pool import AccountPool
+        pool = AccountPool([self._doc(console=False)])
+        c, _app = _gw_client(pool)
+        r = c.post("/v1/chat/completions",
+                   json={"model": "agent",
+                         "messages": [{"role": "user", "content": "hi"}]})
+        self.assertEqual(r.status_code, 428)
+        self.assertIn("短信授权", r.json()["error"]["message"])
+
+    def test_agent_route_requires_user_message(self):
+        """没有 user 消息：400。"""
+        from wbspy.pool import AccountPool
+        pool = AccountPool([self._doc()])
+        c, _app = _gw_client(pool)
+        r = c.post("/v1/chat/completions",
+                   json={"model": "agent",
+                         "messages": [{"role": "system", "content": "hi"}]})
+        self.assertEqual(r.status_code, 400)
+
+    def test_models_lists_agent_when_ready(self):
+        """/v1/models：有云端授权账号时目录含 agent 伪模型。"""
+        from wbspy.pool import AccountPool
+        pool = AccountPool([self._doc()])
+        c, _app = _gw_client(pool)
+        ids = [m["id"] for m in c.get("/v1/models").json()["data"]]
+        self.assertIn("agent", ids)
