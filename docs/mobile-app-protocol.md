@@ -117,3 +117,19 @@ data.accessToken 即 azp=console（~28 天有效期）
 - ✅ 取会话的 E2B 沙箱信息（sandboxId + 运行时 token + worker URL）→ 可继续探运行时上的消息/文件 API
 - ⏳ 会话列表枚举：云端无 REST 列表（桌面列表在本地 DB）；id 来源=实时 notify/convmsg 通道或 edge-sync 指令应答
 - ❌ 云电脑画面串流（remotedesk alloc/start/urlsign）需要 pushToken/PeerDeviceID，暂缓
+
+### 9.5 「砍短信授权」调研结论（2026-12-06，探针实测 + AOT 静态）
+
+尝试用桌面 token（azp=invite）免短信换 console 权限，结论：**此路不通，短信授权保留**。
+
+探针实测（`tools/probe_console_login.py`，6 变体）：
+- `GET /console/client-login` → 400 `{"error":"missing code"}`：端点存在，语义是 **OAuth 授权码换会话**（要 `code`，不收 Bearer token）
+- `POST` 带 token（token/accessToken/grant_type 三种字段）→ 全部 403 `not_authorized`：**授权层拒绝**（空 JSON 同样 403，排除「缺字段名」假设）
+- `POST /v2/plugin/login/token` `login_method=client` → 400 `unsupported login_method`：白名单无此值
+
+AOT 静态（libapp.so 字符串）：
+- App 自身就是调 `/console/as/*` + Bearer（与我们短信换的 token 打同一族端点）
+- `code` 来源：App 的 `/auth/authorize` 授权链（`authorize_url`/`authorizeUrlLen` 日志串），由 **App 客户端身份**签发——桌面凭据拿不到这个 code
+- `login_method` 相关枚举（phone/oneid/wechat/email/desktop/device）中无面向桌面 token 的取值
+
+剩余路径：抓包/Frida 提取 App 自身凭据（重，暂缓）。现状（短信 28 天 + refresh 自动续期）为最省事方案。
