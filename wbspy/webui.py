@@ -773,7 +773,26 @@ def create_web_app(pool: AccountPool, api_key: str = "", port: int | None = None
     @app.get("/api/logs")
     def api_logs():
         """全局运行日志（悬浮面板用）：最近日志行 + 累计行数（未读徽标依据）。"""
-        return _ok({"log": app.state.auto_log[-200:], "total": app.state.auto_total})
+        from .store import load_config
+        mobile_debug = bool((load_config().get("gateway") or {})
+                            .get("mobile_log_full"))
+        return _ok({"log": app.state.auto_log[-200:], "total": app.state.auto_total,
+                    "mobile_debug": mobile_debug})
+
+    @app.post("/api/logs/debug")
+    async def api_logs_debug(request: Request):
+        """手机指令调试模式（日志抽屉开关）：开启后手机端原始指令帧与会话
+        全文记入实时日志（gateway.mobile_log_full，含敏感内容，明示提醒）。"""
+        from .store import load_config, save_config
+        on = bool((await request.json()).get("on"))
+        cfg = load_config()
+        gw = cfg.get("gateway") or {}
+        gw["mobile_log_full"] = bool(on)
+        cfg["gateway"] = gw
+        save_config(cfg)
+        _log("🐞 调试模式开启：手机端指令原始载荷与会话全文将记入日志"
+             "（含敏感内容，用完记得关）" if on else "🐞 调试模式已关闭")
+        return _ok({"on": bool(on)})
 
     @app.get("/api/diagnose")
     def api_diagnose():

@@ -978,6 +978,9 @@ class MobileGateway:
             # 收到即记一笔（回执日志只在发布成功后打；手机端转圈时
             # 「收到指令」这行是判断指令是否到达网关的关键线索）
             self.log(f"[mobile] 收到指令 {cmd_type}（来自「{doc.label()}」）")
+            if self._full_log():
+                # 调试模式：原始指令帧全文照记（手机端发啥就记啥，排障用）
+                self.log(f"[mobile] 原始帧：{json.dumps(cmd, ensure_ascii=False)[:1000]}")
         result = self._router.dispatch(cmd)
         result.setdefault("_cmd", cmd_type)
         reply_channel = str(cmd.get("replyChannel") or "")

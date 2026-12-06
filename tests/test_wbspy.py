@@ -1726,6 +1726,26 @@ class TestAutomationConfig(unittest.TestCase):
             self.assertGreaterEqual(r["total"], 2)       # 开/关 + 轮询线程启动日志
             self.assertTrue(r["log"])
 
+    def test_mobile_debug_toggle(self):
+        """调试模式开关：POST /api/logs/debug 写 gateway.mobile_log_full 并落日志。"""
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            c, cfg_path = self._client(tmp)
+            self.assertFalse(c.get("/api/logs").json()["data"]["mobile_debug"])
+            r = c.post("/api/logs/debug", json={"on": True}).json()
+            self.assertTrue(r["ok"] and r["data"]["on"])
+            self.assertTrue(c.get("/api/logs").json()["data"]["mobile_debug"])
+            # 落盘检查：配置文件里 mobile_log_full 已写 true
+            import json as _json
+            cfg = _json.loads(open(cfg_path, encoding="utf-8").read())
+            self.assertTrue(cfg["gateway"]["mobile_log_full"])
+            r = c.post("/api/logs/debug", json={"on": False}).json()
+            self.assertFalse(c.get("/api/logs").json()["data"]["mobile_debug"])
+            # 日志里要有开/关的提示行
+            logs = "\n".join(c.get("/api/logs").json()["data"]["log"])
+            self.assertIn("调试模式开启", logs)
+            self.assertIn("调试模式已关闭", logs)
+
     def test_config_interval_saved(self):
         import tempfile
         import json as _json
