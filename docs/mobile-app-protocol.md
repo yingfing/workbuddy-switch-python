@@ -131,5 +131,6 @@ AOT 静态（libapp.so 字符串）：
 - App 自身就是调 `/console/as/*` + Bearer（与我们短信换的 token 打同一族端点）
 - `code` 来源：App 的 `/auth/authorize` 授权链（`authorize_url`/`authorizeUrlLen` 日志串），由 **App 客户端身份**签发——桌面凭据拿不到这个 code
 - `login_method` 相关枚举（phone/oneid/wechat/email/desktop/device）中无面向桌面 token 的取值
+- 探针实测补充：`login_method` 白名单 = `{phone, qq, oneid, ioa, apple}`（apple 为文档未记载值）；phone 需 `phone + sms_code`，其余四个均需一次性 OAuth code——**端点不读 Authorization 头**，Bearer token 换 console 权限的任何姿势均不存在
 
 剩余路径：抓包/Frida 提取 App 自身凭据（重，暂缓）。现状（短信 28 天 + refresh 自动续期）为最省事方案。
