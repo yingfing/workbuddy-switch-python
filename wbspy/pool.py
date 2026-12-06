@@ -54,7 +54,23 @@ def _client_for(doc: Document):
     if doc.channel_id == "zcode":
         from .zcode import ZCodeClient
         return ZCodeClient(doc)
+    if doc.channel_id == "codearts":
+        from .codearts_snap import CodeArtsClient
+        return CodeArtsClient(doc)
     return WorkBuddyClient(doc)
+
+
+def _can_refresh(doc) -> bool:
+    """续期闸门：常规渠道要 refresh 能力 + refresh_token；codearts 走
+    ticket 重取（无 refresh_token，凭 codeartsCredential 里的 ticket 材料）。"""
+    if "refresh" not in doc.capabilities or doc.protected_token:
+        return False
+    if doc.refresh_token:
+        return True
+    if doc.channel_id == "codearts":
+        cred = (doc.raw or {}).get("codeartsCredential") or {}
+        return bool(cred.get("ticket_id") and cred.get("ticket_secret"))
+    return False
 
 
 def _key(doc: Document) -> tuple[str, str]:
@@ -138,7 +154,7 @@ class AccountPool:
         已清、文档已换新落盘）；无 refresh 能力 / 节流中 / 续期失败 → False。
         """
         k = _key(doc)
-        if "refresh" not in doc.capabilities or not doc.refresh_token or doc.protected_token:
+        if not _can_refresh(doc):
             return False
         now = time.time()
         if now - self._revive_at.get(k, 0) < 60:
@@ -648,7 +664,7 @@ class AccountPool:
         def worker():  # pragma: no cover
             while not stop.is_set():
                 for k, doc in list(self.documents.items()):
-                    if "refresh" not in doc.capabilities or not doc.refresh_token or doc.protected_token:
+                    if not _can_refresh(doc):
                         continue             # 渠道未声明 refresh 能力 → 不代为续期
                     exp = doc.token_expires_at
                     if exp is not None and not isinstance(exp, (int, float)):
