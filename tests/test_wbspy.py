@@ -6708,3 +6708,23 @@ class TestAgentRoute(unittest.TestCase):
         c, _app = _gw_client(pool)
         ids = [m["id"] for m in c.get("/v1/models").json()["data"]]
         self.assertIn("agent", ids)
+
+    def test_agent_route_model_passthrough(self):
+        """body agent.model / 头 X-Agent-Model 透传到 AcpAgent.run。"""
+        from unittest.mock import patch, MagicMock
+        from wbspy.pool import AccountPool
+        pool = AccountPool([self._doc()])
+        c, _app = _gw_client(pool)
+        for case in ({"agent": {"model": "hy4flash"}},):
+            fake = MagicMock(return_value={"reply": "ok", "thought": "",
+                                           "tools": [], "conversation_id": "c1",
+                                           "session_id": "s1"})
+            with patch("wbspy.acp_agent.AcpAgent.run", fake), \
+                 patch("wbspy.acp_agent.AcpAgent.__init__",
+                       lambda self, doc, **k: None):
+                r = c.post("/v1/chat/completions",
+                           json={"model": "agent", "stream": False, **case,
+                                 "messages": [{"role": "user", "content": "hi"}]},
+                           headers={"X-Agent-Model": ""})
+            kwargs = fake.call_args
+            self.assertIn("hy4flash", str(kwargs))

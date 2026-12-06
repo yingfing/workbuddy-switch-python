@@ -107,10 +107,12 @@ class AcpAgent:
     # -- ACP 面（SSE + JSON-RPC）---------------------------------------------
 
     def run(self, prompt: str, conv_id: str | None = None,
-            max_wait: float = 240.0,
+            max_wait: float = 240.0, model: str | None = None,
             on_event: Callable[[dict], None] | None = None) -> dict:
         """派任务并等最终回复。conv_id 缺省自动建新会话。
 
+        model：可选模型名（session/new params 带上，云端未实测确认字段，
+        取自 /console/enterprises/personal/models 列表，如 hy4flash）。
         返回 {"reply","thought","tools","conversation_id","session_id"}；
         reply = 聚合的 agent_message_chunk（最终答案），thought/tools 仅留痕。
         """
@@ -166,10 +168,6 @@ class AcpAgent:
             "clientInfo": {"name": "wbspy-agent", "version": "0.2.83"}}})
         time.sleep(2.0)
 
-        # 会话建立：优先 loadSession 恢复历史，失败再 session/new。
-        # 复用会话（显式传 conv_id）时走 loadSession 才能续上下文，
-        # 否则每次都开新会话、多轮对话不连续（见 docs/protocols/findings.md §2.2）。
-        prompt_id = 3
         pick_sess = (lambda j: (j.get("result") or {}).get("sessionId")
                      or (j.get("params") or {}).get("sessionId"))
         sess_id = None
@@ -182,10 +180,14 @@ class AcpAgent:
             if sess_id:
                 _agent_log(f"[acp] 会话 {cid[:12]}… 已恢复历史（loadSession）")
         if not sess_id:
+            new_params: dict = {"cwd": info.get("cwd") or "/workspace",
+                                "mcpServers": []}
+            if model:  # 未实测字段，先按 configOptions 语义透传；抓包确认后校正
+                new_params["configOptions"] = {"model": model}
             sess_id = self._rpc_wait(post, evq, 2, {
                 "jsonrpc": "2.0", "id": 2, "method": "session/new",
-                "params": {"cwd": info.get("cwd") or "/workspace",
-                           "mcpServers": []}}, pick_sess, wait=max_wait / 2)
+                "params": new_params}, pick_sess, wait=max_wait / 2)
+
         if not sess_id:
             raise AcpError("session/new", "未从 SSE 收到 sessionId", 504)
 

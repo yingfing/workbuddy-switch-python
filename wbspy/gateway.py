@@ -19,6 +19,7 @@
 
 from __future__ import annotations
 
+import functools
 import json
 import re
 import time
@@ -637,6 +638,7 @@ def create_app(pool: AccountPool, api_key: str = "") -> FastAPI:
         model="agent" 自动建新会话；model="agent:<会话id>" 复用指定会话；
         头 X-Agent-Conversation 优先级最高。任务 = messages 最后一条 user
         内容；可选头 X-Agent-Timeout 覆盖等待上限（秒，默认 240）。
+        可选 body agent.model 或头 X-Agent-Model 指定云端模型（未实测字段）。
         """
         from .acp_agent import AcpAgent, AcpError, pick_agent_doc
         msgs = raw.get("messages") or []
@@ -660,11 +662,16 @@ def create_app(pool: AccountPool, api_key: str = "") -> FastAPI:
             max_wait = float(request.headers.get("x-agent-timeout") or 240)
         except ValueError:
             max_wait = 240.0
+        model_choice = (raw.get("agent") or {}).get("model") \
+            or request.headers.get("x-agent-model") or None
         _gw_log(f"[agent] DSH 派任务：{prompt[:60]}…（会话 {conv or '新'}，"
-                f"账号 {doc.uid[:8]}…）")
+                f"账号 {doc.uid[:8]}…"
+                + (f"，模型 {model_choice}" if model_choice else "") + "）")
         agent = AcpAgent(doc)
         try:
-            result = await run_in_threadpool(agent.run, prompt, conv, max_wait)
+            result = await run_in_threadpool(
+                functools.partial(agent.run, prompt, conv, max_wait,
+                                  model=model_choice))
         except AcpError as exc:
             LEDGER.record(model=model, error="agent_drive", account=doc.uid[:12])
             return JSONResponse({"error": {"message": f"ACP 驱动失败：{exc}",
