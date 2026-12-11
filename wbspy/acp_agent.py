@@ -140,7 +140,7 @@ class AcpAgent:
                 evq.put(("http", resp.status_code))
                 if resp.status_code != 200:
                     return
-                for line in resp.iter_lines(decode_unicode=True, chunk_size=1):
+                for line in _iter_sse_lines(resp):
                     if line and line.startswith("data:"):
                         evq.put(("data", line[5:].strip()))
             except Exception as exc:                     # noqa: BLE001
@@ -200,6 +200,264 @@ class AcpAgent:
             self._close_connection(link, conn["token"], conn["id"])
         return {"reply": reply, "thought": thought, "tools": tools,
                 "conversation_id": cid, "session_id": sess_id}
+
+    # -- 历史记录 / 产物 ------------------------------------------------------
+
+    def history(self, conv_id: str, max_wait: float = 45.0) -> dict:
+        """用 session/load 拉回历史，聚合成可渲染的消息序列。
+
+        协议见 docs/protocols/collab-files-history.md §1。
+        - user / agent 消息按 messageId 聚合多个 chunk
+        - artifact 事件收集成文件清单
+        - 剥掉 <user_message uid="..."/> 标记
+        """
+        info = self.session_info(conv_id)
+        link, stok = info["link"], info["token"]
+        conn_id = str(uuid.uuid4())
+        evq: queue.Queue = queue.Queue()
+        conn = {"id": conn_id, "token": stok, "ready": threading.Event()}
+
+        def reader():
+            try:
+                resp = self.http.get(link, headers=self._acp_headers(stok, conn_id),
+                                     stream=True, timeout=(10, max_wait + 30))
+                srv = (resp.headers.get("Acp-Connection-Id") or "").strip()
+                if srv:
+                    conn["id"] = srv
+                ntok = (resp.headers.get("acp-session-token") or "").strip()
+                if ntok:
+                    conn["token"] = ntok
+                conn["ready"].set()
+                if resp.status_code != 200:
+                    evq.put(("http", resp.status_code))
+                    return
+                for line in _iter_sse_lines(resp):
+                    if line and line.startswith("data:"):
+                        evq.put(("data", line[5:].strip()))
+            except Exception as exc:                     # noqa: BLE001
+                conn["ready"].set()
+                evq.put(("err", repr(exc)))
+
+        threading.Thread(target=reader, daemon=True).start()
+        conn["ready"].wait(SSE_READY_WAIT * 3)
+        time.sleep(SSE_READY_WAIT)
+
+        def post(obj: dict) -> requests.Response:
+            h = self._acp_headers(conn["token"], conn["id"])
+            h["x-request-id"] = uuid.uuid4().hex
+            return self.http.post(link, headers=h, json=obj, timeout=60)
+
+        try:
+            post({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+                "protocolVersion": 1,
+                "clientCapabilities": {"fs": {"readTextFile": True,
+                                              "writeTextFile": True}}}})
+            time.sleep(1.0)
+            post({"jsonrpc": "2.0", "id": 2, "method": "session/load",
+                  "params": {"sessionId": conv_id,
+                             "cwd": info.get("cwd") or "/workspace",
+                             "mcpServers": []}})
+            return self._collect_history(evq, max_wait)
+        finally:
+            self._close_connection(link, conn["token"], conn["id"])
+
+    def _collect_history(self, evq: queue.Queue, wait: float) -> dict:
+        users: dict[str, dict] = {}
+        agents: dict[str, dict] = {}
+        tool_calls: list[dict] = []
+        order: list[tuple[str, str]] = []           # (kind, key) 保序
+        artifacts: dict[str, dict] = {}
+        title = ""
+        deadline = time.time() + wait
+        quiet_since = time.time()
+        last_msg_at = time.time()
+        msgs_ready = False
+        pending_msg = False
+
+        while time.time() < deadline:
+            try:
+                kind, val = evq.get(timeout=1)
+            except queue.Empty:
+                # 静默判据只看「消息」而不是所有事件：artifact 会有近千条
+                # 持续推进，用全局静默窗口永远等不到，会一路拖到 deadline。
+                idle = time.time() - last_msg_at
+                if msgs_ready and idle > 6.0:
+                    break
+                if (order or artifacts) and time.time() - quiet_since > 15.0:
+                    break
+                continue
+            if kind == "err":
+                break
+            if kind != "data":
+                continue
+            try:
+                j = json.loads(val)
+            except Exception:                            # noqa: BLE001
+                continue
+            quiet_since = time.time()
+            if j.get("id") == 2:                         # load 完成的回执
+                continue
+            meth = j.get("method")
+            params = j.get("params") or {}
+
+            # artifact 是顶层 method，不在 session/update 里（实测）
+            if meth == "_codebuddy.ai/artifact":
+                art = params.get("artifact") or {}
+                uri = str(art.get("uri") or "")
+                if uri:
+                    path = uri[len("agent://"):] if uri.startswith("agent://") else uri
+                    artifacts[path] = {
+                        "path": path,
+                        "name": art.get("name") or path.rsplit("/", 1)[-1],
+                        "title": art.get("title") or "",
+                        "type": art.get("type") or "",
+                        "event": params.get("event") or "",
+                    }
+                continue
+
+            if meth != "session/update":
+                continue
+            u = params.get("update") or {}
+            su = u.get("sessionUpdate", "")
+            meta = u.get("_meta") or {}
+            cbm = meta.get("codebuddy.ai") or {}
+            mid = cbm.get("messageId") or cbm.get("uuid") or ""
+            req = cbm.get("conversationRequestId") or ""
+            c = u.get("content") or {}
+            txt = c.get("text", "") if isinstance(c, dict) else ""
+
+            if su in ("user_message_chunk", "agent_message_chunk"):
+                last_msg_at = time.time()
+                quiet_since = last_msg_at
+                msgs_ready = True
+
+            if su == "user_message_chunk" and txt:
+                key = mid or req or f"u{len(users)}"
+                if key not in users:
+                    users[key] = {"text": "", "req": req}
+                    order.append(("user", key))
+                users[key]["text"] += txt
+            elif su == "agent_message_chunk" and txt:
+                key = mid or f"a{len(agents)}"
+                if key not in agents:
+                    agents[key] = {"text": "", "req": req}
+                    order.append(("agent", key))
+                agents[key]["text"] += txt
+            elif su == "tool_call":
+                tool_calls.append({
+                    "title": str(u.get("title") or u.get("kind") or "tool")[:120],
+                    "status": u.get("status") or "",
+                    "req": req,
+                })
+            elif su == "session_info_update":
+                if u.get("title"):
+                    title = str(u["title"])
+
+        msgs = []
+        for kind, key in order:
+            if kind == "user":
+                t = _strip_user_tag(users[key]["text"])
+                if t:
+                    msgs.append({"role": "user", "text": t,
+                                 "requestId": users[key]["req"]})
+            else:
+                t = agents[key]["text"].strip()
+                if t:
+                    msgs.append({"role": "agent", "text": t,
+                                 "requestId": agents[key]["req"]})
+        return {
+            "title": title,
+            "messages": msgs,
+            "tools": tool_calls,
+            "artifacts": list(artifacts.values()),
+            "sessionId": None,
+        }
+
+    # -- 沙箱文件 ------------------------------------------------------------
+
+    def _sandbox(self, conv_id: str) -> dict:
+        """返回 {endpoint, token, sandboxId}；endpoint 缺失时由 e2bEndpoint 推导。"""
+        info = self.session_info(conv_id)
+        dep = (info.get("e2bDataEndpoint") or "").strip()
+        if not dep:
+            ep = (info.get("e2bEndpoint") or "").replace("/v2", "/console")
+            sid = info.get("sandboxId") or conv_id
+            dom = info.get("clusterDomainSuffix") or "workbuddy.agentos-worker.net"
+            dep = f"https://49983-{sid}.{dom}" if ep else ""
+        if not dep:
+            raise AcpError("sandbox", "沙箱数据端点不可用", 502)
+        dep = dep.replace("http://", "https://").rstrip("/")
+        return {"endpoint": dep, "token": info["token"],
+                "sandboxId": info.get("sandboxId") or conv_id}
+
+    def list_files(self, conv_id: str, path: str = "/workspace",
+                   depth: int = 2) -> list[dict]:
+        """列沙箱目录（ListDir），返回扁平条目。"""
+        sb = self._sandbox(conv_id)
+        r = self.http.post(
+            f"{sb['endpoint']}/filesystem.Filesystem/ListDir",
+            headers={"Content-Type": "application/json",
+                     "Connect-Protocol-Version": "1",
+                     "X-Access-Token": sb["token"], "User-Agent": UA},
+            json={"path": path, "depth": int(depth)}, timeout=30)
+        if r.status_code != 200:
+            raise AcpError("listdir", f"ListDir {r.status_code}：{r.text[:120]}",
+                           502 if r.status_code < 500 else 504)
+        entries = r.json().get("entries") or []
+        out = []
+        for e in entries:
+            t = str(e.get("type") or "")
+            is_dir = t in ("FILE_TYPE_DIR", "FILE_TYPE_DIRECTORY") or t == "2"
+            try:
+                size = int(e.get("size") or 0)
+            except (TypeError, ValueError):
+                size = 0
+            out.append({
+                "path": e.get("path") or "",
+                "name": e.get("name") or "",
+                "dir": is_dir,
+                "size": size,
+            })
+        return out
+
+    def read_file(self, conv_id: str, path: str) -> tuple[bytes, str]:
+        """读沙箱文件，返回 (bytes, content_type)。"""
+        sb = self._sandbox(conv_id)
+        from urllib.parse import quote
+        r = self.http.get(
+            f"{sb['endpoint']}/files?path={quote(path)}",
+            headers={"X-Access-Token": sb["token"], "User-Agent": UA},
+            timeout=60)
+        if r.status_code != 200:
+            raise AcpError("readfile",
+                           f"读文件 {r.status_code}：{r.text[:160]}",
+                           404 if r.status_code == 400 else 502)
+        return r.content, (r.headers.get("Content-Type") or "application/octet-stream")
+
+    # -- 协作（项目成员）------------------------------------------------------
+
+    def project_members(self, project_id: str) -> dict:
+        r = self.http.get(f"{BASE}/console/as/projects/{project_id}/members",
+                          headers=self._h(), timeout=30)
+        if r.status_code != 200:
+            raise AcpError("members", f"成员列表 {r.status_code}", 502)
+        items = (r.json().get("data") or {}).get("items") or []
+        return {
+            "members": [{
+                "userId": m.get("userId") or "",
+                "nickname": m.get("nickname") or "",
+                "role": m.get("role") or "",
+                "roleId": m.get("roleId") or "",
+            } for m in items],
+            "count": len(items),
+        }
+
+    def project_join_entry(self, project_id: str) -> dict:
+        r = self.http.get(f"{BASE}/console/as/projects/{project_id}/join-entry",
+                          headers=self._h(), timeout=30)
+        if r.status_code != 200:
+            raise AcpError("join_entry", f"join-entry {r.status_code}", 502)
+        return r.json().get("data") or {}
 
     def _close_connection(self, link: str, stok: str, conn_id: str) -> None:
         """DELETE {link} 主动回收连接，5 秒超时，失败只记日志不阻塞。"""
@@ -283,6 +541,30 @@ class AcpAgent:
                 except Exception:                        # noqa: BLE001
                     pass
         return "".join(reply), "".join(thought), tools
+
+
+def _iter_sse_lines(resp) -> "Any":
+    """按 UTF-8 解码 SSE 数据行。
+
+    requests 的 decode_unicode=True 在响应头缺 charset 时按 ISO-8859-1
+    解码，会把中文拆成乱码（实测：agent 回复的中文全变成 è¿å 这种）。
+    因此改为拿原始 bytes 自己按 UTF-8 解码。
+    """
+    for raw in resp.iter_lines(chunk_size=1):
+        if not raw:
+            continue
+        try:
+            yield raw.decode("utf-8")
+        except UnicodeDecodeError:
+            yield raw.decode("utf-8", "replace")
+
+
+_USER_TAG_RE = __import__("re").compile(r'<user_message\b[^>]*/?>\s*')
+
+
+def _strip_user_tag(text: str) -> str:
+    """剥掉云端给用户消息加的 <user_message uid="..."/> 前缀。"""
+    return _USER_TAG_RE.sub("", text or "").strip()
 
 
 def pick_agent_doc(documents: list) -> Any:

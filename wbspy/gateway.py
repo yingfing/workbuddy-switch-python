@@ -19,13 +19,15 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
+import threading
 import time
 from typing import Any, Iterator
 
 from fastapi import FastAPI, Header, HTTPException, Request
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 from starlette.concurrency import run_in_threadpool
 
 from . import aggregate, convert
@@ -195,7 +197,23 @@ def _sse_aggregate(resp, route_model: str) -> dict:
 
 def create_app(pool: AccountPool, api_key: str = "") -> FastAPI:
     app = FastAPI(title="wbspy gateway", docs_url=None, redoc_url=None)
+
+    # 浏览器插件（DSH Web / 本地页面）跨域直连网关需要 CORS。
+    # 只放行常见的本地与局域网来源，凭据走 Authorization 头而非 cookie。
+    from fastapi.middleware.cors import CORSMiddleware
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=["*"],
+        allow_credentials=False,
+        allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+        allow_headers=["*"],
+        expose_headers=["X-Agent-Conversation", "X-Wbspy-Account"],
+        max_age=86400,
+    )
     app.state.model_cache: list[dict] = []
+    # 历史加载是冷任务（云端重放需 60~100s），浏览器等不住：
+    # 首次请求异步启动并返回 202 + 任务id，前端轮询。
+    app.state.hist_jobs: dict = {}
     app.state.model_cached_at = 0.0
     app.state.gw_key = api_key                    # 网页设置端点热更新直接改这里
     # 对外网关开关（config gateway.enabled，网页端点热更新直接改这里）：
@@ -401,6 +419,223 @@ def create_app(pool: AccountPool, api_key: str = "") -> FastAPI:
     @app.get("/healthz")
     def healthz() -> dict:
         return {"ok": True, "accounts": pool.status()}
+
+    # ── 项目（Genie 项目）────────────────────────────────────────────────
+    # 白盒逆向见 docs/protocols/projects-api.md。项目只是分组容器，
+    # 真正干活仍由 ACP 驱动（/v1/chat/completions 的 model=agent:<会话id>）。
+    def _project_client():
+        from .acp_agent import pick_agent_doc
+        from .projects import ProjectClient, ProjectError
+        doc = pick_agent_doc(list(pool.documents.values()))
+        if doc is None:
+            raise ProjectError("auth", "账号池没有云端授权账号（consoleToken）", 428)
+        tok = ((getattr(doc, "raw", {}) or {}).get("auth") or {}).get("consoleToken")
+        return ProjectClient(tok), doc
+
+    def _proj_err(exc: Exception) -> JSONResponse:
+        from .projects import ProjectError
+        status = getattr(exc, "status", 502) if isinstance(exc, ProjectError) else 502
+        return JSONResponse({"error": {"message": str(exc),
+                                       "type": "project_api"}}, status_code=status)
+
+    @app.get("/v1/projects")
+    def list_projects(page: int = 1, size: int = 50) -> Any:
+        """项目列表。"""
+        try:
+            client, doc = _project_client()
+            data = client.list(page=page, size=size)
+            return JSONResponse({**data, "account": doc.uid[:12]})
+        except Exception as exc:                         # noqa: BLE001
+            return _proj_err(exc)
+
+    @app.get("/v1/projects/{project_id}/conversations")
+    def project_conversations(project_id: str, page: int = 1, size: int = 20,
+                              order: str = "desc",
+                              orderBy: str = "updatedAt") -> Any:  # noqa: N803
+        """项目下的会话列表（子资源路径，字段已归一化 id/name）。"""
+        try:
+            client, _ = _project_client()
+            return JSONResponse(client.conversations(project_id, page=page,
+                                                     size=size, order=order,
+                                                     order_by=orderBy))
+        except Exception as exc:                         # noqa: BLE001
+            return _proj_err(exc)
+
+    @app.post("/v1/projects/{project_id}/conversations")
+    async def create_project_conversation(project_id: str,
+                                          request: Request) -> Any:
+        """在项目下建会话（参数用 project_id 下划线，否则被静默忽略）。"""
+        try:
+            body = await request.json()
+        except Exception:                                # noqa: BLE001
+            body = {}
+        prompt = str(body.get("prompt") or body.get("title") or "")
+        try:
+            client, _ = _project_client()
+            data = client.create_conversation(
+                project_id, prompt or "新会话",
+                model=body.get("model") or "deepseek-r1")
+            cid = data.get("id") or (data.get("session") or {}).get("sessionId")
+            return JSONResponse({"conversation_id": cid,
+                                 "session_id": (data.get("session") or {}).get("sessionId"),
+                                 "link": data.get("link")
+                                 or (data.get("session") or {}).get("link"),
+                                 "project_id": project_id,
+                                 "raw": {k: data.get(k) for k in
+                                         ("id", "name", "status", "createdAt")}})
+        except Exception as exc:                         # noqa: BLE001
+            return _proj_err(exc)
+
+    @app.get("/v1/projects/embed-token")
+    def project_embed_token() -> Any:
+        """取 Genie 短期嵌入票（不含长期凭据）。"""
+        try:
+            client, _ = _project_client()
+            return JSONResponse(client.embed_token())
+        except Exception as exc:                         # noqa: BLE001
+            return _proj_err(exc)
+
+    # ── 历史 / 文件 / 成员 ────────────────────────────────────────────────
+    # 协议见 docs/protocols/collab-files-history.md
+    def _agent_for() -> Any:
+        from .acp_agent import pick_agent_doc
+        doc = pick_agent_doc(list(pool.documents.values()))
+        if doc is None:
+            raise RuntimeError("账号池没有云端授权账号（consoleToken）")
+        from .acp_agent import AcpAgent
+        return AcpAgent(doc)
+
+    def _agent_err(exc: Exception) -> JSONResponse:
+        status = getattr(exc, "status", 502) or 502
+        return JSONResponse({"error": {"message": str(exc),
+                                       "type": "agent_api"}}, status_code=status)
+
+    def _start_hist_job(conv_id: str, wait: float) -> dict:
+        """后台线程跑 history，结果写进 app.state.hist_jobs。"""
+        jobs = app.state.hist_jobs
+        job = jobs.get(conv_id)
+        if job and job.get("state") == "running":
+            return job
+
+        job = {"state": "running", "started": time.time(), "data": None,
+               "error": None}
+        jobs[conv_id] = job
+
+        def worker():
+            try:
+                agent = _agent_for()
+                data = agent.history(conv_id, max_wait=wait)
+                data["conversation_id"] = conv_id
+                job["data"] = data
+                job["state"] = "done"
+            except Exception as exc:                     # noqa: BLE001
+                job["error"] = str(exc)
+                job["state"] = "error"
+            job["finished"] = time.time()
+
+        threading.Thread(target=worker, daemon=True,
+                         name=f"hist-{conv_id[:8]}").start()
+        return job
+
+    @app.get("/v1/conversations/{conv_id}/history")
+    async def conversation_history(conv_id: str, wait: float = 90.0,
+                                   blocking: int = 0) -> Any:
+        """历史消息（session/load 聚合）。
+
+        默认异步：返回 202 + {"state":"running"}，前端用 /history/status 轮询。
+        blocking=1 时才同步等到结果（curl/脚本调试用）。
+        """
+        job = _start_hist_job(conv_id, min(wait, 150.0))
+        if not blocking:
+            if job["state"] == "running":
+                return JSONResponse({"state": "running", "job": "history",
+                                     "conversation_id": conv_id}, status_code=202)
+            body = dict(job.get("data") or {})
+            body["state"] = job["state"]
+            if job.get("error"):
+                body["error"] = {"message": job["error"], "type": "history"}
+            return JSONResponse(body)
+        # blocking 模式：最多等 wait 秒
+        deadline = time.time() + min(wait, 150.0)
+        while time.time() < deadline and job["state"] == "running":
+            await asyncio.sleep(0.5)
+        if job["state"] == "running":
+            return JSONResponse({"state": "running", "conversation_id": conv_id},
+                                status_code=202)
+        body = dict(job.get("data") or {})
+        body["state"] = job["state"]
+        if job.get("error"):
+            body["error"] = {"message": job["error"], "type": "history"}
+        return JSONResponse(body)
+
+    @app.get("/v1/conversations/{conv_id}/history/status")
+    def conversation_history_status(conv_id: str) -> Any:
+        """轮询历史加载进度。"""
+        job = app.state.hist_jobs.get(conv_id)
+        if not job:
+            return JSONResponse({"state": "none", "conversation_id": conv_id})
+        if job["state"] == "running":
+            return JSONResponse({"state": "running",
+                                 "elapsed": round(time.time() - job["started"], 1)})
+        if job["state"] == "error":
+            return JSONResponse({"state": "error",
+                                 "error": {"message": job.get("error") or ""}},
+                                status_code=502)
+        body = dict(job.get("data") or {})
+        body["state"] = "done"
+        return JSONResponse(body)
+
+    @app.get("/v1/conversations/{conv_id}/files")
+    async def conversation_files(conv_id: str, path: str = "/workspace",
+                                 depth: int = 2) -> Any:
+        """列沙箱目录。"""
+        from .acp_agent import AcpError
+        try:
+            agent = _agent_for()
+            entries = await run_in_threadpool(agent.list_files, conv_id, path,
+                                              min(max(depth, 1), 4))
+            return JSONResponse({"path": path, "count": len(entries),
+                                 "entries": entries})
+        except AcpError as exc:
+            return _agent_err(exc)
+        except Exception as exc:                         # noqa: BLE001
+            return JSONResponse({"error": {"message": str(exc), "type": "files"}},
+                                502)
+
+    @app.get("/v1/conversations/{conv_id}/file")
+    async def conversation_file(conv_id: str, path: str = "") -> Any:
+        """读沙箱单个文件，流式返回原始字节。"""
+        from .acp_agent import AcpError
+        if not path:
+            return JSONResponse({"error": {"message": "缺少 path 参数"}},
+                                status_code=400)
+        try:
+            agent = _agent_for()
+            content, ctype = await run_in_threadpool(agent.read_file, conv_id, path)
+            return Response(content=content, media_type=ctype)
+        except AcpError as exc:
+            return _agent_err(exc)
+        except Exception as exc:                         # noqa: BLE001
+            return JSONResponse({"error": {"message": str(exc), "type": "file"}},
+                                502)
+
+    @app.get("/v1/projects/{project_id}/members")
+    async def project_members(project_id: str) -> Any:
+        """项目成员与加入方式。"""
+        from .acp_agent import AcpError
+        try:
+            agent = _agent_for()
+            members = await run_in_threadpool(agent.project_members, project_id)
+            try:
+                entry = await run_in_threadpool(agent.project_join_entry, project_id)
+            except Exception:                            # noqa: BLE001
+                entry = {}
+            return JSONResponse({**members, "join": entry})
+        except AcpError as exc:
+            return _agent_err(exc)
+        except Exception as exc:                         # noqa: BLE001
+            return JSONResponse({"error": {"message": str(exc), "type": "members"}},
+                                502)
 
     @app.get("/v1/models")
     def models(authorization: str = Header("")) -> dict:
