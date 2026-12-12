@@ -452,6 +452,67 @@ class AcpAgent:
             "count": len(items),
         }
 
+    # -- 任务协作（会话成员，即 APP 里「加号」邀请的那套）--------------------
+
+    def task_members(self, conv_id: str) -> dict:
+        """列任务（会话）成员。roleId: task.owner / task.collaborator。"""
+        r = self.http.get(
+            f"{BASE}/console/as/conversations/{conv_id}/members",
+            headers=self._h(), timeout=30)
+        if r.status_code != 200:
+            raise AcpError("task_members", f"任务成员 {r.status_code}", 502)
+        items = (r.json().get("data") or {}).get("items") or []
+        return {
+            "members": [{
+                "userId": m.get("userId") or "",
+                "nickname": m.get("nickname") or "",
+                "role": m.get("role") or "",
+                "roleId": m.get("roleId") or "",
+                "invitedBy": m.get("invitedBy") or "",
+                "joinedAt": m.get("joinedAt") or "",
+            } for m in items],
+            "count": len(items),
+        }
+
+    def task_invite(self, conv_id: str, project_id: str, invitee_uid: str) -> dict:
+        """把一个项目成员加进任务（APP 里点加号的效果）。
+
+        仅任务 owner 可调用，否则 403 not a task collaborator。
+        对已是成员的人是**幂等**的：返回 200 并给出该成员记录。
+        """
+        r = self.http.post(
+            f"{BASE}/console/as/tasks/{conv_id}/collaboration/invite",
+            headers=self._h(), timeout=30,
+            json={"projectId": project_id, "inviteeUid": invitee_uid})
+        if r.status_code != 200:
+            body = r.text[:200]
+            raise AcpError("task_invite", f"邀请失败 {r.status_code}：{body}", 403
+                           if r.status_code == 403 else 502)
+        return r.json().get("data") or {}
+
+    def task_remove_member(self, conv_id: str, user_id: str) -> dict:
+        """把成员移出任务。仅 owner 可调用。"""
+        r = self.http.delete(
+            f"{BASE}/console/as/conversations/{conv_id}/members/{user_id}",
+            headers=self._h(), timeout=30)
+        if r.status_code != 200:
+            raise AcpError("task_remove", f"移除失败 {r.status_code}：{r.text[:160]}",
+                           403 if r.status_code == 403 else 502)
+        return r.json().get("data") or {}
+
+    def task_invite_link(self, conv_id: str, expires_in: int | None = None) -> dict:
+        """生成任务邀请链接（点开即可加入）。"""
+        body: dict = {}
+        if expires_in:
+            body["expiresIn"] = int(expires_in)
+        r = self.http.post(
+            f"{BASE}/console/as/tasks/{conv_id}/collaboration/invite-link",
+            headers=self._h(), timeout=30, json=body)
+        if r.status_code != 200:
+            raise AcpError("invite_link", f"生成链接失败 {r.status_code}：{r.text[:160]}",
+                           403 if r.status_code == 403 else 502)
+        return r.json().get("data") or {}
+
     def project_join_entry(self, project_id: str) -> dict:
         r = self.http.get(f"{BASE}/console/as/projects/{project_id}/join-entry",
                           headers=self._h(), timeout=30)

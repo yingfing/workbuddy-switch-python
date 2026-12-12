@@ -637,6 +637,85 @@ def create_app(pool: AccountPool, api_key: str = "") -> FastAPI:
             return JSONResponse({"error": {"message": str(exc), "type": "members"}},
                                 502)
 
+    # ── 任务协作（会话成员 = APP 里的「加号」）──────────────────────────────
+    @app.get("/v1/conversations/{conv_id}/members")
+    async def task_members(conv_id: str) -> Any:
+        """任务成员列表（task.owner / task.collaborator）。"""
+        from .acp_agent import AcpError
+        try:
+            agent = _agent_for()
+            data = await run_in_threadpool(agent.task_members, conv_id)
+            return JSONResponse({**data, "conversation_id": conv_id})
+        except AcpError as exc:
+            return _agent_err(exc)
+        except Exception as exc:                         # noqa: BLE001
+            return JSONResponse({"error": {"message": str(exc), "type": "members"}},
+                                502)
+
+    @app.post("/v1/conversations/{conv_id}/members")
+    async def task_invite(conv_id: str, request: Request) -> Any:
+        """把人加进任务（点加号）。body: {projectId, inviteeUid}。
+
+        仅任务 owner 能加，否则 403。对已在任务里的人是幂等的。
+        """
+        from .acp_agent import AcpError
+        try:
+            body = await request.json()
+        except Exception:                                # noqa: BLE001
+            body = {}
+        pid = str(body.get("projectId") or body.get("project_id") or "")
+        uid = str(body.get("inviteeUid") or body.get("invitee_uid")
+                  or body.get("userId") or "")
+        if not pid or not uid:
+            return JSONResponse({"error": {"message": "需要 projectId 与 inviteeUid"}},
+                                status_code=400)
+        try:
+            agent = _agent_for()
+            data = await run_in_threadpool(agent.task_invite, conv_id, pid, uid)
+            return JSONResponse({"ok": True, "member": data,
+                                 "conversation_id": conv_id})
+        except AcpError as exc:
+            return _agent_err(exc)
+        except Exception as exc:                         # noqa: BLE001
+            return JSONResponse({"error": {"message": str(exc), "type": "invite"}},
+                                502)
+
+    @app.delete("/v1/conversations/{conv_id}/members/{user_id}")
+    async def task_remove_member(conv_id: str, user_id: str) -> Any:
+        """把成员移出任务（仅 owner）。"""
+        from .acp_agent import AcpError
+        try:
+            agent = _agent_for()
+            data = await run_in_threadpool(agent.task_remove_member, conv_id, user_id)
+            return JSONResponse({"ok": True, "data": data,
+                                 "conversation_id": conv_id})
+        except AcpError as exc:
+            return _agent_err(exc)
+        except Exception as exc:                         # noqa: BLE001
+            return JSONResponse({"error": {"message": str(exc), "type": "remove"}},
+                                502)
+
+    @app.post("/v1/conversations/{conv_id}/invite-link")
+    async def task_invite_link(conv_id: str, request: Request) -> Any:
+        """生成任务邀请链接（可选 body.expiresIn 秒）。"""
+        from .acp_agent import AcpError
+        try:
+            body = await request.json()
+        except Exception:                                # noqa: BLE001
+            body = {}
+        exp = body.get("expiresIn")
+        try:
+            agent = _agent_for()
+            data = await run_in_threadpool(
+                agent.task_invite_link, conv_id,
+                int(exp) if exp else None)
+            return JSONResponse({**data, "conversation_id": conv_id})
+        except AcpError as exc:
+            return _agent_err(exc)
+        except Exception as exc:                         # noqa: BLE001
+            return JSONResponse({"error": {"message": str(exc), "type": "invite_link"}},
+                                502)
+
     @app.get("/v1/models")
     def models(authorization: str = Header("")) -> dict:
         now = time.time()
