@@ -37,6 +37,16 @@ SSE_READY_WAIT = 3.0
 RESUME_CONVERSATION = (__import__("os").environ.get(
     "WBSPY_ACP_RESUME", "1") != "0")
 
+# 模型清单（session/new 回包里的 result.models）缓存 600 秒：
+# 清单变动极少，而每次探测要建 SSE 连接 + initialize + session/new，
+# 冷调用约 3~5 秒，客户端每次进界面都拉一遍不划算。
+MODEL_TTL_SEC = 600
+# 模块级缓存：{网关账号 uid: {"at": ts, "data": {...}}}。
+# 模型清单跟账号身份无关（实测各账号一致），但按账号隔离更稳，
+# 免得换号后拿着旧号的清单去路由。
+_MODELS_CACHE: dict[str, dict] = {}
+_MODELS_LOCK = threading.Lock()
+
 
 def _agent_log(msg: str) -> None:
     """ACP 驱动侧的诊断日志（始终不影响主流程）。"""
@@ -200,6 +210,188 @@ class AcpAgent:
             self._close_connection(link, conn["token"], conn["id"])
         return {"reply": reply, "thought": thought, "tools": tools,
                 "conversation_id": cid, "session_id": sess_id}
+
+    def invalidate_history(self, conv_id: str | None = None) -> bool:
+        """清掉某会话的历史缓存（发消息成功后调用）。
+
+        网关侧在 :func:`create_app` 里把 ``hist_cache`` 回调挂到
+        ``app.state.hist_invalidator``；驱动侧不直接依赖 FastAPI，
+        只通过这个接口通知，进程内缓存单例即可（无需跨进程）。
+        """
+        hook = getattr(AcpAgent, "history_invalidator", None)
+        if hook is None:
+            return False
+        try:
+            return bool(hook(conv_id)) if conv_id else bool(hook())
+        except Exception as exc:                         # noqa: BLE001
+            _agent_log(f"[acp] 清历史缓存失败（忽略）：{exc}")
+            return False
+
+    # -- 模型清单 -------------------------------------------------------------
+
+    def list_models(self, force: bool = False) -> dict:
+        """拉当前 agent 可用模型清单（session/new 回包里的 result.models）。
+
+        实测：session/new 的 result 带 models 数组 + currentModelId。
+        走同一套 SSE + JSON-RPC 信道，拿到回包后不等 prompt 直接关连接。
+        结果按账号缓存 ``MODEL_TTL_SEC``（600 秒）；force=True 绕过缓存。
+
+        返回 ``{"models": [...], "currentModelId": str|None, "cached": bool,
+        "cachedAt": float, "count": int}``
+        """
+        uid = str(getattr(self.doc, "uid", "") or "")
+        now = time.time()
+        if not force:
+            with _MODELS_LOCK:
+                hit = _MODELS_CACHE.get(uid)
+            if hit and now - hit["at"] < MODEL_TTL_SEC:
+                body = dict(hit["data"])
+                body["cached"] = True
+                body["cachedAt"] = hit["at"]
+                body["age"] = round(now - hit["at"], 1)
+                return body
+
+        # session/new 的 sessionId 必须是云端会话 id：优先用传入/最近会话，
+        # 否则现建一个（不污染既有会话，且建会话很便宜）。
+        cid = self._model_probe_cid()
+        info = self.session_info(cid)
+        data = self._probe_models(info, cid)
+
+        body = {"models": data["models"],
+                "currentModelId": data.get("currentModelId"),
+                "count": len(data["models"]),
+                "cached": False,
+                "cachedAt": now}
+        with _MODELS_LOCK:
+            _MODELS_CACHE[uid] = {"at": now, "data": dict(body, cached=False)}
+        return body
+
+    def _model_probe_cid(self) -> str:
+        """探测用会话 id。
+
+        坑：``session/new`` 的 ``sessionId`` 必须是**已存在的云端会话 id**，
+        传空串上游不报错、直接把 session 建在空 id 上，之后
+        ``GET /session`` 才 404（conversation not found），白等一轮。
+        所以这里必须拿一个真会话：实例记忆 > 最近一个会话 > 现建一个。
+        """
+        cid = getattr(self, "_probe_cid", None)
+        if cid:
+            return cid
+        convs = []
+        try:
+            convs = self.list_conversations(1)
+        except Exception as exc:                         # noqa: BLE001
+            _agent_log(f"[acp] 模型探测取会话列表失败：{exc}")
+        cid = ""
+        if convs and isinstance(convs[0], dict):
+            cid = (convs[0].get("id") or convs[0].get("conversationId")
+                   or convs[0].get("conversation_id") or "")
+        if not cid:
+            cid = self.create_conversation("wbspy-model-probe")
+            _agent_log(f"[acp] 模型探测新建会话 {cid}")
+        self._probe_cid = cid
+        return cid
+
+    def _probe_models(self, info: dict, cid: str, max_wait: float = 45.0) -> dict:
+        """建 SSE → initialize → session/new，从回包里取 models。"""
+        link, stok = info["link"], info["token"]
+        conn_id = str(uuid.uuid4())
+        evq: queue.Queue = queue.Queue()
+        conn = {"id": conn_id, "token": stok, "ready": threading.Event()}
+
+        def reader():
+            try:
+                resp = self.http.get(link, headers=self._acp_headers(stok, conn_id),
+                                     stream=True, timeout=(10, max_wait + 30))
+                srv = (resp.headers.get("Acp-Connection-Id") or "").strip()
+                if srv:
+                    conn["id"] = srv
+                ntok = (resp.headers.get("acp-session-token") or "").strip()
+                if ntok:
+                    conn["token"] = ntok
+                conn["ready"].set()
+                if resp.status_code != 200:
+                    evq.put(("http", resp.status_code))
+                    return
+                for line in _iter_sse_lines(resp):
+                    if line and line.startswith("data:"):
+                        evq.put(("data", line[5:].strip()))
+            except Exception as exc:                     # noqa: BLE001
+                conn["ready"].set()
+                evq.put(("err", repr(exc)))
+
+        threading.Thread(target=reader, daemon=True,
+                         name="acp-models").start()
+        conn["ready"].wait(SSE_READY_WAIT * 3)
+        time.sleep(SSE_READY_WAIT)
+
+        def post(obj: dict) -> requests.Response:
+            h = self._acp_headers(conn["token"], conn["id"])
+            h["x-request-id"] = uuid.uuid4().hex
+            return self.http.post(link, headers=h, json=obj, timeout=30)
+
+        try:
+            post({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+                "protocolVersion": 1,
+                "clientCapabilities": {"fs": {"readTextFile": True,
+                                              "writeTextFile": True}}}})
+            time.sleep(1.0)
+            post({"jsonrpc": "2.0", "id": 2, "method": "session/new",
+                  "params": {"sessionId": cid,
+                             "cwd": info.get("cwd") or "/workspace",
+                             "mcpServers": []}})
+            return self._collect_models(evq, max_wait)
+        finally:
+            self._close_connection(link, conn["token"], conn["id"])
+
+    def _collect_models(self, evq: queue.Queue, wait: float) -> dict:
+        """从 SSE 里等 id==2 的 session/new 回包，抽 models。"""
+        deadline = time.time() + wait
+        while time.time() < deadline:
+            try:
+                kind, val = evq.get(timeout=1)
+            except queue.Empty:
+                continue
+            if kind == "err":
+                raise AcpError("sse", f"SSE 连接异常：{val}", 502)
+            if kind == "http":
+                raise AcpError("sse", f"SSE 建连失败 HTTP {val}", 502)
+            if kind != "data":
+                continue
+            try:
+                j = json.loads(val)
+            except Exception:                            # noqa: BLE001
+                continue
+            if j.get("id") != 2:
+                continue
+            err = j.get("error")
+            if err:
+                raise AcpError("session/new", str(err.get("message") or err)[:200])
+            res = j.get("result") or {}
+            clean, cur = _extract_models(res)
+            if not clean:
+                raise AcpError("session/new",
+                               "回包 result 里没有 models 清单", 502)
+            return {"models": clean, "currentModelId": cur,
+                    "sessionId": res.get("sessionId")}
+        raise AcpError("session/new", "等 session/new 回包超时", 504)
+
+    @staticmethod
+    def cached_models(uid: str) -> dict | None:
+        """读模块级模型缓存（网关侧清缓存/看状态用）。"""
+        with _MODELS_LOCK:
+            hit = _MODELS_CACHE.get(str(uid or ""))
+        return dict(hit) if hit else None
+
+    @staticmethod
+    def invalidate_models(uid: str = "") -> int:
+        """清模型缓存（uid 为空则全清），返回清掉的条数。"""
+        with _MODELS_LOCK:
+            if uid:
+                return 1 if _MODELS_CACHE.pop(str(uid), None) else 0
+            n = len(_MODELS_CACHE)
+            _MODELS_CACHE.clear()
+            return n
 
     # -- 历史记录 / 产物 ------------------------------------------------------
 
@@ -602,6 +794,60 @@ class AcpAgent:
                 except Exception:                        # noqa: BLE001
                     pass
         return "".join(reply), "".join(thought), tools
+
+
+def _extract_models(result: dict) -> tuple[list[dict], str | None]:
+    """从 session/new 回包里抽模型清单与当前模型 id。
+
+    **实测回包形状**（与直觉不同，踩过坑）::
+
+        result.models = {
+            "currentModelId": "auto",
+            "availableModels": [{"modelId": "...", "name": "..."}],   # 精简索引
+            "_meta": {"codebuddy.ai": {"availableModels": [ {...完整模型对象...} ]}},
+        }
+
+    ``result.models`` 是**对象**而不是数组；完整字段（maxInputTokens /
+    supportsReasoning / reasoning / relatedModels / credits …）藏在
+    ``_meta["codebuddy.ai"].availableModels``（18 条），外层
+    ``availableModels`` 只有 modelId + name。因此优先取 _meta 里的完整
+    对象，取不到才退回外层精简项（补 ``id`` 字段）。
+    """
+    raw = result.get("models")
+    cur = None
+    if isinstance(raw, dict):
+        cur = raw.get("currentModelId")
+        inner = (raw.get("_meta") or {})
+        full: list = []
+        if isinstance(inner, dict):
+            for ns in inner.values():                    # 各命名空间（codebuddy.ai …）
+                if isinstance(ns, dict):
+                    cand = ns.get("availableModels")
+                    if isinstance(cand, list):
+                        full.extend(cand)
+        if full:
+            models = full
+        else:
+            brief = raw.get("availableModels") or []
+            models = [{**b, "id": b.get("modelId")}
+                      for b in brief if isinstance(b, dict)]
+    elif isinstance(raw, list):
+        models = raw
+    else:
+        models = []
+    # 补 id：个别条目只给了 modelId
+    clean: list[dict] = []
+    for m in models:
+        if not isinstance(m, dict):
+            continue
+        if not m.get("id") and m.get("modelId"):
+            m = {**m, "id": m["modelId"]}
+        if m.get("id"):
+            clean.append(m)
+    if not cur:
+        cur = ((result.get("model") or {}).get("id")
+               or (result.get("currentModel") or {}).get("id"))
+    return clean, cur
 
 
 def _iter_sse_lines(resp) -> "Any":

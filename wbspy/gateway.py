@@ -24,6 +24,7 @@ import json
 import re
 import threading
 import time
+from collections import OrderedDict
 from typing import Any, Iterator
 
 from fastapi import FastAPI, Header, HTTPException, Request
@@ -38,6 +39,13 @@ from .usage import LEDGER, estimate_tokens
 from .upstream import EMBEDDING_MODELS, UpstreamError
 
 MODEL_TTL_SEC = 300
+
+# ── 历史缓存（进程内）─────────────────────────────────────────────────
+# 冷加载要 60~100 秒（云端重放整个 session/load），客户端进会话等不起。
+# 首次仍是异步任务；跑完后把结果放进进程内缓存，300 秒内再进直接 200 秒开。
+HIST_TTL_SEC = 300          # 缓存有效期
+HIST_MAX_ENTRIES = 20       # 最多缓存多少个会话（LRU 淘汰最旧）
+HIST_MAX_BYTES = 5 * 1024 * 1024   # 单条超过 5MB 不缓存（内存保护）
 
 
 def _fb_groups() -> list:
@@ -214,6 +222,24 @@ def create_app(pool: AccountPool, api_key: str = "") -> FastAPI:
     # 历史加载是冷任务（云端重放需 60~100s），浏览器等不住：
     # 首次请求异步启动并返回 202 + 任务id，前端轮询。
     app.state.hist_jobs: dict = {}
+    # 历史缓存：conv_id -> {"data", "at", "size"}，OrderedDict 做 LRU
+    # （命中/写入都 move_to_end，超 HIST_MAX_ENTRIES 从最旧端淘汰）。
+    # 另配一把锁：后台 worker 线程写、请求线程读，避免并发改字典。
+    app.state.hist_cache: "OrderedDict[str, dict]" = OrderedDict()
+    app.state.hist_cache_lock = threading.Lock()
+    app.state.hist_stats = {"hits": 0, "misses": 0, "evictions": 0,
+                           "skipped_too_big": 0, "invalidated": 0}
+    # 驱动层 -> 网关缓存的回调：AcpAgent.invalidate_history(conv_id) 走这里。
+    # 在 create_app 里注册（此时 _hist_cache_invalidate 尚未定义，用闭包延迟解析）。
+    from . import acp_agent as _acpmod
+
+    def _hist_hook(conv_id: str | None = None) -> Any:
+        if conv_id:
+            return _hist_cache_invalidate(conv_id)
+        return _hist_invalidate_all()
+
+    _acpmod.AcpAgent.history_invalidator = staticmethod(_hist_hook)
+    app.state.hist_invalidator = _hist_hook
     app.state.model_cached_at = 0.0
     app.state.gw_key = api_key                    # 网页设置端点热更新直接改这里
     # 对外网关开关（config gateway.enabled，网页端点热更新直接改这里）：
@@ -505,10 +531,73 @@ def create_app(pool: AccountPool, api_key: str = "") -> FastAPI:
         from .acp_agent import AcpAgent
         return AcpAgent(doc)
 
+    def _agent_for_doc() -> Any:
+        """取带 consoleToken 的账号（没有则 None，由调用方给 428）。"""
+        from .acp_agent import pick_agent_doc
+        return pick_agent_doc(list(pool.documents.values()))
+
     def _agent_err(exc: Exception) -> JSONResponse:
         status = getattr(exc, "status", 502) or 502
         return JSONResponse({"error": {"message": str(exc),
                                        "type": "agent_api"}}, status_code=status)
+
+    # ── 历史缓存实现 ────────────────────────────────────────────────────
+    def _hist_cache_get(conv_id: str) -> dict | None:
+        """读缓存并判 TTL；过期即删。命中会刷新 LRU 位置。"""
+        now = time.time()
+        with app.state.hist_cache_lock:
+            ent = app.state.hist_cache.get(conv_id)
+            if not ent:
+                app.state.hist_stats["misses"] += 1
+                return None
+            if now - ent["at"] > HIST_TTL_SEC:
+                app.state.hist_cache.pop(conv_id, None)
+                app.state.hist_stats["misses"] += 1
+                return None
+            app.state.hist_cache.move_to_end(conv_id)     # LRU：最近用过的排后
+            app.state.hist_stats["hits"] += 1
+            return ent
+
+    def _hist_cache_put(conv_id: str, data: dict) -> bool:
+        """写缓存（带体积与容量保护）。超过 HIST_MAX_BYTES 不缓存。"""
+        try:
+            size = len(json.dumps(data, ensure_ascii=False, default=str)
+                       .encode("utf-8"))
+        except Exception:                                # noqa: BLE001
+            return False
+        if size > HIST_MAX_BYTES:
+            with app.state.hist_cache_lock:
+                app.state.hist_stats["skipped_too_big"] += 1
+            _gw_log(f"[history] {conv_id[:8]}… 结果 {size // 1024}KB 超 "
+                    f"{HIST_MAX_BYTES // 1024 // 1024}MB，跳过缓存")
+            return False
+        now = time.time()
+        with app.state.hist_cache_lock:
+            app.state.hist_cache[conv_id] = {"data": data, "at": now,
+                                             "size": size}
+            app.state.hist_cache.move_to_end(conv_id)
+            while len(app.state.hist_cache) > HIST_MAX_ENTRIES:
+                victim, _ = app.state.hist_cache.popitem(last=False)
+                app.state.hist_stats["evictions"] += 1
+                _gw_log(f"[history] 缓存满 {HIST_MAX_ENTRIES} 条，淘汰 "
+                        f"{victim[:8]}…")
+        return True
+
+    def _hist_cache_invalidate(conv_id: str) -> bool:
+        """清掉某会话历史缓存（发消息后调用，保证下次拉的是新的）。"""
+        with app.state.hist_cache_lock:
+            hit = app.state.hist_cache.pop(conv_id, None)
+            if hit:
+                app.state.hist_stats["invalidated"] += 1
+            app.state.hist_jobs.pop(conv_id, None)   # 旧任务也一并作废
+        return bool(hit)
+
+    # 给 target 层（插件/发消息链路）用的统一入口：AcpAgent 实例方法
+    def _hist_invalidate_all() -> int:
+        with app.state.hist_cache_lock:
+            n = len(app.state.hist_cache)
+            app.state.hist_cache.clear()
+        return n
 
     def _start_hist_job(conv_id: str, wait: float) -> dict:
         """后台线程跑 history，结果写进 app.state.hist_jobs。"""
@@ -528,6 +617,8 @@ def create_app(pool: AccountPool, api_key: str = "") -> FastAPI:
                 data["conversation_id"] = conv_id
                 job["data"] = data
                 job["state"] = "done"
+                # 冷加载成功后落缓存，300 秒内再进会话直接秒开
+                _hist_cache_put(conv_id, data)
             except Exception as exc:                     # noqa: BLE001
                 job["error"] = str(exc)
                 job["state"] = "error"
@@ -539,12 +630,30 @@ def create_app(pool: AccountPool, api_key: str = "") -> FastAPI:
 
     @app.get("/v1/conversations/{conv_id}/history")
     async def conversation_history(conv_id: str, wait: float = 90.0,
-                                   blocking: int = 0) -> Any:
-        """历史消息（session/load 聚合）。
+                                   blocking: int = 0,
+                                   refresh: int = 0) -> Any:
+        """历史消息（session/load 聚合），带进程内缓存。
 
         默认异步：返回 202 + {"state":"running"}，前端用 /history/status 轮询。
+        命中缓存时**不走 202**，直接 200 + 完整数据，并带 cached=true 与
+        cachedAt（服务端写入缓存的时间戳）。
+        refresh=1 强制绕过缓存重新拉（先作废旧缓存再启动任务）。
         blocking=1 时才同步等到结果（curl/脚本调试用）。
         """
+        if refresh:
+            _hist_cache_invalidate(conv_id)
+        else:
+            ent = _hist_cache_get(conv_id)
+            if ent is not None:
+                body = dict(ent["data"])
+                body["state"] = "done"
+                body["cached"] = True
+                body["cachedAt"] = ent["at"]
+                body["age"] = round(time.time() - ent["at"], 1)
+                # blocking 与否都立即返回——缓存命中没有等待理由
+                return JSONResponse(body, headers={
+                    "X-Wbspy-History-Cache": "hit",
+                    "X-Wbspy-History-Age": f"{body['age']:.1f}"})
         job = _start_hist_job(conv_id, min(wait, 150.0))
         if not blocking:
             if job["state"] == "running":
@@ -552,6 +661,7 @@ def create_app(pool: AccountPool, api_key: str = "") -> FastAPI:
                                      "conversation_id": conv_id}, status_code=202)
             body = dict(job.get("data") or {})
             body["state"] = job["state"]
+            body["cached"] = False
             if job.get("error"):
                 body["error"] = {"message": job["error"], "type": "history"}
             return JSONResponse(body)
@@ -583,7 +693,37 @@ def create_app(pool: AccountPool, api_key: str = "") -> FastAPI:
                                 status_code=502)
         body = dict(job.get("data") or {})
         body["state"] = "done"
+        body["cached"] = False            # 刚从冷任务跑完，不是缓存命中
         return JSONResponse(body)
+
+    @app.api_route("/v1/conversations/{conv_id}/history/cache",
+                   methods=["DELETE", "POST"])
+    def conversation_history_cache_clear(conv_id: str) -> Any:
+        """手动清掉某会话的历史缓存（下次 GET /history 重新冷拉）。
+
+        DELETE 语义为主；同时接受 POST，方便只发 JSON 的客户端。
+        """
+        hit = _hist_cache_invalidate(conv_id)
+        return JSONResponse({"ok": True, "conversation_id": conv_id,
+                             "cleared": hit,
+                             "remaining": len(app.state.hist_cache)})
+
+    @app.get("/v1/conversations/history/cache/stats")
+    def conversation_history_cache_stats() -> Any:
+        """缓存状态（条目数 / 命中率 / 淘汰与跳过计数）。"""
+        st = dict(app.state.hist_stats)
+        total = st["hits"] + st["misses"]
+        now = time.time()
+        with app.state.hist_cache_lock:
+            entries = [{"conversation_id": k, "age": round(now - v["at"], 1),
+                        "size": v["size"]}
+                       for k, v in app.state.hist_cache.items()]
+        return JSONResponse({
+            "ttl": HIST_TTL_SEC, "max_entries": HIST_MAX_ENTRIES,
+            "max_bytes": HIST_MAX_BYTES, "entries": entries,
+            "count": len(entries),
+            "stats": dict(st, hit_rate=round(st["hits"] / total, 3)
+                          if total else 0.0)})
 
     @app.get("/v1/conversations/{conv_id}/files")
     async def conversation_files(conv_id: str, path: str = "/workspace",
@@ -715,6 +855,57 @@ def create_app(pool: AccountPool, api_key: str = "") -> FastAPI:
         except Exception as exc:                         # noqa: BLE001
             return JSONResponse({"error": {"message": str(exc), "type": "invite_link"}},
                                 502)
+
+    @app.get("/v1/agent/models")
+    async def agent_models(refresh: int = 0, authorization: str = Header("")) -> Any:
+        """**本地 ACP agent 可用模型清单**（不是上游模型目录）。
+
+        注意与 ``GET /v1/models`` 区分：那个是账号池 + 聚合渠道的上游
+        模型目录（路由键 ``workbuddy:*`` / ``<provider>/<model>``）；本端点
+        列的是「官方智能体（ACP 驱动）自身可选的模型」，数据来自
+        ``session/new`` 回包里的 ``result.models``，按账号缓存 600 秒。
+
+        参数 ``refresh=1`` 绕过缓存强制重新探测。
+        """
+        doc = _agent_for_doc()
+        if doc is None:
+            return JSONResponse({"error": {
+                "message": "账号池没有云端授权账号（consoleToken），"
+                           "先在面板做短信授权。",
+                "type": "agent_no_account"}}, status_code=428)
+        from .acp_agent import AcpAgent, AcpError
+        try:
+            agent = AcpAgent(doc)
+            data = await run_in_threadpool(agent.list_models, bool(refresh))
+        except AcpError as exc:
+            return _agent_err(exc)
+        except Exception as exc:                         # noqa: BLE001
+            return JSONResponse({"error": {"message": str(exc),
+                                           "type": "agent_models"}},
+                                status_code=502)
+        # 精简字段给客户端（完整对象保留在 models_full 里，含 token 上限等）
+        brief = [{"id": m.get("id"), "name": m.get("name"),
+                  "vendor": m.get("vendor"),
+                  "descriptionZh": m.get("descriptionZh"),
+                  "supportsReasoning": m.get("supportsReasoning"),
+                  "supportsToolCall": m.get("supportsToolCall")}
+                 for m in data["models"]]
+        return JSONResponse({
+            "object": "list",
+            "source": "local-agent",
+            "note": "本地 ACP agent 可用模型（session/new 实测清单）；"
+                    "上游模型目录见 GET /v1/models",
+            "account": str(getattr(doc, "uid", ""))[:12],
+            "cached": data.get("cached", False),
+            "cachedAt": data.get("cachedAt"),
+            "age": data.get("age"),
+            "ttl": __import__("wbspy.acp_agent", fromlist=["MODEL_TTL_SEC"])
+                     .MODEL_TTL_SEC,
+            "currentModelId": data.get("currentModelId"),
+            "count": data.get("count", len(brief)),
+            "data": brief,
+            "models_full": data["models"],
+        })
 
     @app.get("/v1/models")
     def models(authorization: str = Header("")) -> dict:
@@ -990,6 +1181,18 @@ def create_app(pool: AccountPool, api_key: str = "") -> FastAPI:
                       completion_tokens=len(result["reply"]) // 3)
         _gw_log(f"[agent] 任务完成（{len(result['tools'])} 次工具调用，"
                 f"回复 {len(result['reply'])} 字）")
+        # 发消息成功 → 该会话历史已变，清掉缓存（下次拉历史是新的）。
+        # 同时支持驱动层统一入口 target.invalidate_history(conv_id)。
+        new_cid = result.get("conversation_id") or ""
+        for c in {new_cid, conv or ""}:
+            if c:
+                _hist_cache_invalidate(c)
+        if new_cid:
+            try:
+                agent.invalidate_history(new_cid)
+            except Exception:                            # noqa: BLE001
+                pass
+                # 钩子已清过，这里只是兜底（重复清是幂等的）
         body = {
             "id": f"chatcmpl-agent-{result['session_id'][:12]}",
             "object": "chat.completion",
