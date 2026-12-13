@@ -61,6 +61,8 @@ def main(src: Path) -> int:
     (work / "MANIFEST.json").write_text(
         json.dumps(manifest, ensure_ascii=False, indent=1), encoding="utf-8")
 
+    run(["git", "config", "user.name", "drive-sync-bot"], cwd=work)
+    run(["git", "config", "user.email", "drive-sync-bot@users.noreply.github.com"], cwd=work)
     run(["git", "add", "-A"], cwd=work)
     diff = run(["git", "diff", "--cached", "--stat"], cwd=work)
     if not diff:
