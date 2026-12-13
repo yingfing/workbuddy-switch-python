@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import re
 import threading
 import time
@@ -218,6 +219,19 @@ def create_app(pool: AccountPool, api_key: str = "") -> FastAPI:
         expose_headers=["X-Agent-Conversation", "X-Wbspy-Account"],
         max_age=86400,
     )
+
+    # ── FTP 桥接（只读）─────────────────────────────────────────────────
+    # 把云端会话产出文件映射成 ftp://<网关>:2121/ftp共享/<标题 (会话ID)>/
+    # 纯只读：能列目录、能下载，删除/改名/上传一律 550。
+    # 由 WBSPY_FTP_PORT 控制（默认 2121，设 0 关闭）。随进程启停。
+    from . import ftp_bridge as _ftp
+    try:
+        _ftp_port = int(os.environ.get("WBSPY_FTP_PORT", "2121"))
+    except ValueError:
+        _ftp_port = 2121
+    _ftp.API_KEY = api_key
+    app.state.ftp_server = _ftp.start(_ftp_port)
+
     app.state.model_cache: list[dict] = []
     # 历史加载是冷任务（云端重放需 60~100s），浏览器等不住：
     # 首次请求异步启动并返回 202 + 任务id，前端轮询。

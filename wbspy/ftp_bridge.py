@@ -45,7 +45,7 @@ API_KEY = os.environ.get("WBSPY_FTP_KEY", "")
 # 会话列表与文件列表的缓存时间（秒）。0 = 每次都查。
 LIST_TTL = float(os.environ.get("WBSPY_FTP_TTL", "15"))
 # 单次目录列举最多返回多少个会话（防止会话太多拖慢）
-MAX_CONVS = int(os.environ.get("WBSPY_FTP_MAX_CONVS", "200"))
+MAX_CONVS = int(os.environ.get("WBSPY_FTP_MAX_CONVS", "100"))
 
 _ILLEGAL = re.compile(r'[\\/:*?"<>|\x00-\x1f]')
 
@@ -90,13 +90,32 @@ class _Index:
             if not force and self._convs and now - self._convs_at < LIST_TTL:
                 return self._convs
         items: list[dict] = []
+        # 会话挂在项目下：先列项目，再逐个项目拉会话。
+        # 网关接口：GET /v1/projects → items[{projectId, name}]
+        #           GET /v1/projects/{pid}/conversations → items[{conversationId, title}]
         try:
-            d = _api("/v1/wb/conversations?size=%d" % MAX_CONVS, timeout=40)
-            for acct in d.get("accounts") or []:
-                for c in acct.get("conversations") or []:
-                    cid = c.get("id") or c.get("conversationId")
-                    if not cid:
+            projs = _api("/v1/projects?size=50", timeout=40)
+            seen: set[str] = set()
+            for proj in projs.get("items") or []:
+                pid = proj.get("projectId") or proj.get("id")
+                if not pid:
+                    continue
+                try:
+                    # 上游 /conversations 的 size 硬上限是 100，超过一律 400
+                    _size = min(MAX_CONVS, 100)
+                    d = _api(
+                        f"/v1/projects/{urllib.parse.quote(str(pid))}"
+                        f"/conversations?size={_size}&order=desc",
+                        timeout=60,
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    _log(f"列项目 {pid} 的会话失败：{exc}")
+                    continue
+                for c in d.get("items") or []:
+                    cid = c.get("conversationId") or c.get("id")
+                    if not cid or str(cid) in seen:
                         continue
+                    seen.add(str(cid))
                     title = c.get("title") or c.get("name") or "未命名"
                     items.append(
                         {
@@ -492,7 +511,7 @@ class FtpHandler(socketserver.StreamRequestHandler):
             q = urllib.parse.urlencode({"path": inner})
             url = (SELF_BASE.rstrip("/")
                    + f"/v1/conversations/{urllib.parse.quote(conv['id'])}"
-                   + f"/files/content?{q}")
+                   + f"/file?{q}")
             req = urllib.request.Request(url)
             if API_KEY:
                 req.add_header("Authorization", "Bearer " + API_KEY)
