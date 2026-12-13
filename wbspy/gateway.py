@@ -45,6 +45,12 @@ MODEL_TTL_SEC = 300
 # 冷加载要 60~100 秒（云端重放整个 session/load），客户端进会话等不起。
 # 首次仍是异步任务；跑完后把结果放进进程内缓存，300 秒内再进直接 200 秒开。
 HIST_TTL_SEC = 300          # 缓存有效期
+# 历史缓存落盘目录：内存里的缓存同时写一份到 tmp/，进程重启即清空。
+# 目的：网关重启后不必从头拉云端（冷加载 60~100s），同一次「会话期」内
+# 内存被 LRU 淘汰的条目也能从磁盘捞回来。跨重启一律不保留——缓存的是
+# 可能已变的会话内容，陈旧数据比没有更危险。
+HIST_TMP_DIR = os.path.join(os.path.dirname(os.path.dirname(
+    os.path.abspath(__file__))), "tmp", "hist")
 HIST_MAX_ENTRIES = 20       # 最多缓存多少个会话（LRU 淘汰最旧）
 HIST_MAX_BYTES = 5 * 1024 * 1024   # 单条超过 5MB 不缓存（内存保护）
 
@@ -232,6 +238,17 @@ def create_app(pool: AccountPool, api_key: str = "") -> FastAPI:
     _ftp.API_KEY = api_key
     app.state.ftp_server = _ftp.start(_ftp_port)
 
+    # 历史缓存 tmp 目录：启动即清空，保证不跨重启复用陈旧缓存。
+    # 这里内联实现（而非调用下方定义的 _hist_tmp_init），因为该函数定义在
+    # create_app 更靠后的位置，此刻尚未绑定。
+    try:
+        import shutil as _sh
+        if os.path.isdir(HIST_TMP_DIR):
+            _sh.rmtree(HIST_TMP_DIR, ignore_errors=True)
+        os.makedirs(HIST_TMP_DIR, exist_ok=True)
+    except Exception as _exc:                            # noqa: BLE001
+        _gw_log(f"[history] tmp 初始化失败（将仅用内存）：{_exc}")
+
     app.state.model_cache: list[dict] = []
     # 历史加载是冷任务（云端重放需 60~100s），浏览器等不住：
     # 首次请求异步启动并返回 202 + 任务id，前端轮询。
@@ -242,7 +259,8 @@ def create_app(pool: AccountPool, api_key: str = "") -> FastAPI:
     app.state.hist_cache: "OrderedDict[str, dict]" = OrderedDict()
     app.state.hist_cache_lock = threading.Lock()
     app.state.hist_stats = {"hits": 0, "misses": 0, "evictions": 0,
-                           "skipped_too_big": 0, "invalidated": 0}
+                           "skipped_too_big": 0, "invalidated": 0,
+                           "tmp_hits": 0}
     # 驱动层 -> 网关缓存的回调：AcpAgent.invalidate_history(conv_id) 走这里。
     # 在 create_app 里注册（此时 _hist_cache_invalidate 尚未定义，用闭包延迟解析）。
     from . import acp_agent as _acpmod
@@ -556,21 +574,85 @@ def create_app(pool: AccountPool, api_key: str = "") -> FastAPI:
                                        "type": "agent_api"}}, status_code=status)
 
     # ── 历史缓存实现 ────────────────────────────────────────────────────
+    # ── tmp 落盘层 ──
+    def _hist_tmp_path(conv_id: str) -> str:
+        safe = "".join(c if c.isalnum() or c in "-_" else "_"
+                       for c in str(conv_id))[:80]
+        return os.path.join(HIST_TMP_DIR, safe + ".json")
+
+    def _hist_tmp_write(conv_id: str, data: dict, at: float) -> None:
+        """把缓存条目原子写入磁盘（先写临时文件再 rename）。"""
+        try:
+            os.makedirs(HIST_TMP_DIR, exist_ok=True)
+            payload = json.dumps({"at": at, "data": data},
+                                 ensure_ascii=False, default=str)
+            tmp = _hist_tmp_path(conv_id) + ".part"
+            with open(tmp, "w", encoding="utf-8") as fh:
+                fh.write(payload)
+            os.replace(tmp, _hist_tmp_path(conv_id))
+        except Exception as exc:                         # noqa: BLE001
+            _gw_log(f"[history] tmp 写入失败 {str(conv_id)[:8]}…：{exc}")
+
+    def _hist_tmp_read(conv_id: str) -> dict | None:
+        """从磁盘捞缓存；不存在 / 损坏 / 过期都返回 None。"""
+        path = _hist_tmp_path(conv_id)
+        try:
+            if not os.path.isfile(path):
+                return None
+            with open(path, encoding="utf-8") as fh:
+                blob = json.load(fh)
+            at = float(blob.get("at") or 0)
+            if time.time() - at > HIST_TTL_SEC:
+                try:
+                    os.remove(path)
+                except OSError:
+                    pass
+                return None
+            data = blob.get("data")
+            if not isinstance(data, dict):
+                return None
+            return {"data": data, "at": at,
+                    "size": os.path.getsize(path)}
+        except Exception:                                # noqa: BLE001
+            return None
+
+    def _hist_tmp_remove(conv_id: str) -> None:
+        try:
+            p = _hist_tmp_path(conv_id)
+            if os.path.isfile(p):
+                os.remove(p)
+        except OSError:
+            pass
+
     def _hist_cache_get(conv_id: str) -> dict | None:
         """读缓存并判 TTL；过期即删。命中会刷新 LRU 位置。"""
         now = time.time()
         with app.state.hist_cache_lock:
             ent = app.state.hist_cache.get(conv_id)
-            if not ent:
-                app.state.hist_stats["misses"] += 1
-                return None
-            if now - ent["at"] > HIST_TTL_SEC:
-                app.state.hist_cache.pop(conv_id, None)
-                app.state.hist_stats["misses"] += 1
-                return None
-            app.state.hist_cache.move_to_end(conv_id)     # LRU：最近用过的排后
-            app.state.hist_stats["hits"] += 1
-            return ent
+            if ent is not None:
+                if now - ent["at"] > HIST_TTL_SEC:
+                    app.state.hist_cache.pop(conv_id, None)
+                    app.state.hist_stats["misses"] += 1
+                    return None
+                app.state.hist_cache.move_to_end(conv_id)  # LRU：最近用过的排后
+                app.state.hist_stats["hits"] += 1
+                return ent
+        # 内存没有：回落磁盘（进程内被 LRU 淘汰过，但还在 TTL 内）
+        disk = _hist_tmp_read(conv_id)
+        if disk is not None:
+            with app.state.hist_cache_lock:
+                app.state.hist_cache[conv_id] = disk
+                app.state.hist_cache.move_to_end(conv_id)
+                while len(app.state.hist_cache) > HIST_MAX_ENTRIES:
+                    victim, _ = app.state.hist_cache.popitem(last=False)
+                    app.state.hist_stats["evictions"] += 1
+                app.state.hist_stats["hits"] += 1
+                app.state.hist_stats["tmp_hits"] = \
+                    app.state.hist_stats.get("tmp_hits", 0) + 1
+            return disk
+        with app.state.hist_cache_lock:
+            app.state.hist_stats["misses"] += 1
+        return None
 
     def _hist_cache_put(conv_id: str, data: dict) -> bool:
         """写缓存（带体积与容量保护）。超过 HIST_MAX_BYTES 不缓存。"""
@@ -595,6 +677,9 @@ def create_app(pool: AccountPool, api_key: str = "") -> FastAPI:
                 app.state.hist_stats["evictions"] += 1
                 _gw_log(f"[history] 缓存满 {HIST_MAX_ENTRIES} 条，淘汰 "
                         f"{victim[:8]}…")
+                _hist_tmp_remove(victim)      # 内存被淘汰，磁盘也清掉
+        # 落盘（在锁外做 IO，避免拖住其他请求）
+        _hist_tmp_write(conv_id, data, now)
         return True
 
     def _hist_cache_invalidate(conv_id: str) -> bool:
@@ -604,6 +689,7 @@ def create_app(pool: AccountPool, api_key: str = "") -> FastAPI:
             if hit:
                 app.state.hist_stats["invalidated"] += 1
             app.state.hist_jobs.pop(conv_id, None)   # 旧任务也一并作废
+        _hist_tmp_remove(conv_id)                    # 磁盘也删，防止读回旧的
         return bool(hit)
 
     # 给 target 层（插件/发消息链路）用的统一入口：AcpAgent 实例方法
