@@ -1335,7 +1335,14 @@ function updAck(){
 
 // -- 渠道列表 --
 async function loadChannels() {
-  const r = await api('/api/channels');
+  let r;
+  try {
+    r = await api('/api/channels');
+  } catch (e) {
+    $('#channels').innerHTML = `<p style="color:#c0392b">Channel list load failed: ${e && e.message || e}</p>`;
+    return;
+  }
+  if (!r || !r.data) { $('#channels').innerHTML = '<p style="opacity:.6">no channel data</p>'; return; }
   const wcolor = {daily:'var(--ok-bg);color:var(--ok-fg)', monthly:'#e8f0fe;color:#1a56db',
                   activity:'#e0f2f1;color:#00695c', oneoff:'#f1f3f5;color:#5b6670',
                   gated:'#fff4e5;color:#b26a00'};

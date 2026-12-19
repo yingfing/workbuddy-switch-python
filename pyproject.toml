@@ -20,4 +20,4 @@ version = {attr = "wbspy._version.__version__"}
 [tool.setuptools.packages.find]
 include = ["wbspy*"]
 [tool.setuptools.package-data]
-wbspy = ["data/*.json", "static/*.html"]
+wbspy = ["data/*.json", "data/*.wasm", "data/*.LICENSE", "static/*.html", "static/*.js"]

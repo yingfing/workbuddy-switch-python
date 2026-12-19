@@ -2,6 +2,24 @@
 
 全部 notable 变更按版本倒序记录。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。
 
+## [0.2.84] — 2026-12-19
+
+### 新增
+- **ACP 智能体驱动插件**：`/v1/chat/completions` 支持 `model=agent`（`X-Agent-Conversation`/`X-Agent-Timeout`/`X-Agent-Model` 头），DSH subagent 可直接把 WorkBuddy 云端会话当模型用；只读对话列表 `GET /v1/wb/conversations`；会话恢复（loadSession）与云端模型指定。详见 `docs/acp-agent-drive.md`。
+- **积分烧穿防护**：硬闸门（缓存余额 ≤0 或上游报额度尽即停止路由）+ 可配置停用阈值（设置页 `credits_floor`）+ 用量看板烧穿速率卡（余额差值法，每 10 分钟静默采样）。
+- **CodeArts（华为云）纯 HTTP 通道**：snap IDE 签到四步链（package→delivery→claim→confirm）+ ticket 重取续期；登录 URL 与回调地址对齐官方 IDE 插件格式。
+- **浏览器中继 + FTP 桥接**：agent 沙箱文件/历史/协作能力、历史缓存落盘 `tmp/`。
+- **豆包云电脑侦察立项**：OH/veFaaS 架构档案 + 任务面探针（`docs/doubao-cloudpc.md`、`tools/probe_doubao_cloudpc.py`）。
+
+### 修复
+- **打包漏文件（issue #5）**：`package-data` 补 `static/*.js`、`data/*.wasm` 等，Web 登录墙不再因 `i18n.js` 404 空白；`loadChannels()` 加错误提示。
+- 手机端无 type 指令记原始载荷；自更新 tarball 兜底路径如实汇报；修余额查询变量遮蔽。
+- 删除账号埋 120s 墓碑，防轮巡把已删账号写回；续期测试不再污染真实账号库。
+- 历史/边同步读盘补捕 `UnicodeDecodeError`。
+
+### 变更
+- 日志调试信息统一进调试栏（手机原始指令/会话全文/convmsg 载荷走 dbg 环）。
+
 ## [0.2.83] — 2026-12-05
 
 ### 新增
