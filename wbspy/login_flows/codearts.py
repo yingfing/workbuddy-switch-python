@@ -66,14 +66,24 @@ def start(channel, ticket: Ticket) -> None:
 
 
 def poll(ticket: Ticket) -> "Document | None":
+    # 官方插件取凭据只带 ticket_id（无 secret，VSCode 插件 fetchAccountInfoByTicketId
+    # 逆向证实）；secret 参数保留兼容自造 ticket 的历史路径
     try:
         resp = requests.get(
             f"{ticket.origin}/snap-manager/v1/login/ticket",
-            params={"ticket_id": ticket.state, "secret": ticket.code},
+            params={"ticket_id": ticket.state},
             headers={"Content-Type": "application/json;charset=UTF-8",
                      "plugin-name": "snap_AIIDE", "plugin-version": "5.2.0"},
             timeout=15)
         data = resp.json() if resp.ok else {}
+        if not (data or {}).get("credential") and ticket.code:
+            resp = requests.get(
+                f"{ticket.origin}/snap-manager/v1/login/ticket",
+                params={"ticket_id": ticket.state, "secret": ticket.code},
+                headers={"Content-Type": "application/json;charset=UTF-8",
+                         "plugin-name": "snap_AIIDE", "plugin-version": "5.2.0"},
+                timeout=15)
+            data = resp.json() if resp.ok else {}
     except (requests.RequestException, ValueError):
         return None
     cred = (data or {}).get("credential") or {}

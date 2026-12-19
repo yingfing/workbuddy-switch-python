@@ -184,12 +184,16 @@ def refresh_ticket(doc) -> dict:
     tid, secret = cred.get("ticket_id"), cred.get("ticket_secret")
     if not (tid and secret):
         raise RuntimeError("codearts 无 ticket_id/secret（老凭据需重新登录）")
-    resp = requests.get(
-        TICKET_ENDPOINT, params={"ticket_id": tid, "secret": secret},
-        headers={"Content-Type": "application/json;charset=UTF-8",
-                 "plugin-name": "snap_AIIDE", "plugin-version": "5.2.0"},
-        timeout=15)
+    headers = {"Content-Type": "application/json;charset=UTF-8",
+               "plugin-name": "snap_AIIDE", "plugin-version": "5.2.0"}
+    resp = requests.get(TICKET_ENDPOINT, params={"ticket_id": tid},
+                        headers=headers, timeout=15)  # 官方不带 secret
     data = resp.json() if resp.ok else {}
+    if not (data or {}).get("credential"):
+        resp = requests.get(TICKET_ENDPOINT,
+                            params={"ticket_id": tid, "secret": secret},
+                            headers=headers, timeout=15)
+        data = resp.json() if resp.ok else {}
     c = (data or {}).get("credential") or {}
     access, st = c.get("access") or "", (c.get("securitytoken")
                                          or c.get("securityToken") or "")
