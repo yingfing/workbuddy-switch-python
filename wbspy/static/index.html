@@ -366,6 +366,12 @@ th{text-transform:uppercase;font-size:10.5px;letter-spacing:.6px}
           <button class="btn sm" id="thrSaveBtn" onclick="saveThreshold(this)" hidden data-i18n="tbe5fbb">保存</button>
           <span class="tag" id="thrCleanTag" style="color:var(--ok)" data-i18n="t9ec2bc">✓ 阈值已生效</span>
         </span>
+        <span style="margin-left:14px">停用阈值
+          <input id="floorInput" type="number" min="0" step="10" style="width:64px;padding:2px 5px" value="0">
+          余额 ≤ 此值直接停用（硬闸门，所有策略生效）
+          <button class="btn sm" id="floorSaveBtn" onclick="saveFloor(this)" hidden>保存</button>
+          <span class="tag" id="floorCleanTag" style="color:var(--ok)" hidden>✓ 已生效</span>
+        </span>
         <span class="qmark" data-tip="取号策略说明：<b>轮换</b> = 每次请求轮流用号；<b>按优先级</b> = 固定用排最前的账号，积分烧穿阈值自动换积分最高的，直到全部低于阈值（组间互不影响）；<b>均衡负载</b> = 按各号剩余额度摊派。先<b>查询余额</b>再启用降级更准。表格首列可拖动调整组内优先级。" tabindex="0">?</span>
       </div>
       <table id="accTable"><thead><tr>
@@ -1396,12 +1402,15 @@ function channelName(id) {
 
 // -- 账号 --
 let _thr = 100;                                   // 积分降级阈值（服务端回填）
+let _floor = 0;                                   // 积分停用阈值（硬闸门）
 async function loadAccounts() {
   const [r, gs] = await Promise.all([api('/api/accounts'), api('/api/settings/gateway')]);
   const list = r.data || [];
   _thr = (gs.data && gs.data.priority_threshold) ?? 100;
+  _floor = (gs.data && gs.data.credits_floor) ?? 0;
   if (!window._thrLoaded) {          // 阈值输入框只在首次载入时对齐服务端真值——
     $('#thrInput').value = _thr;     // 之前一直显示硬编码 100，实际生效值可能是别的，纯误导
+    $('#floorInput').value = _floor;
     window._thrLoaded = true;
     if (DirtyUI.forms.thr) DirtyUI.forms.thr.snap();
   }
@@ -1521,6 +1530,21 @@ async function saveThreshold(btn) {
     if (DirtyUI.forms.thr) DirtyUI.forms.thr.snap();
     toast(_thr > 0 ? `积分降级阈值已保存：${_thr}（热生效）` : t("k2a43f2"));
     loadAccounts();                                // 重渲染标红
+  });
+}
+async function saveFloor(btn) {
+  await busy(btn, async () => {
+    const v = $('#floorInput').value;
+    const r = await api('/api/settings/gateway', {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({credits_floor: +v})
+    });
+    if (!r.ok) return toast(r.error || "保存失败", false);
+    _floor = r.data.credits_floor;
+    $('#floorInput').value = _floor;
+    if (DirtyUI.forms.floor) DirtyUI.forms.floor.snap();
+    toast(`积分停用阈值已保存：${_floor}（硬闸门热生效）`);
+    loadAccounts();
   });
 }
 async function loadCredits(btn) {
@@ -2404,6 +2428,7 @@ function _pollFp() {
 DirtyUI.make('poll', 'pollSaveBtn', 'pollCleanTag', _pollFp, t("kbedada"));
 watchDirty(DirtyUI.forms.poll, 'pollMode, pollPreset, pollCustom, pollDaily, pollNotify');
 DirtyUI.make('thr', 'thrSaveBtn', 'thrCleanTag', () => $('#thrInput').value, t("ka085d0"));
+DirtyUI.make('floor', 'floorSaveBtn', 'floorCleanTag', () => $('#floorInput').value, "✓ 已生效");
 watchDirty(DirtyUI.forms.thr, 'thrInput');
 DirtyUI.make('gwKey', 'gwKeySaveBtn', 'gwKeyCleanTag', () => $('#gwKeyInput').value.trim(), t("kbe38ac"));
 watchDirty(DirtyUI.forms.gwKey, 'gwKeyInput');

@@ -1398,6 +1398,7 @@ def create_web_app(pool: AccountPool, api_key: str = "", port: int | None = None
                   "distribution": str((cfg.get("gateway") or {}).get("distribution")
                                       or "round-robin"),
                   "priority_threshold": pool._priority_threshold(),
+                  "credits_floor": pool._credits_floor(),
                   "port": (cfg.get("web") or {}).get("port") or "",
                   "restart_required": False}
 
@@ -1418,6 +1419,15 @@ def create_web_app(pool: AccountPool, api_key: str = "", port: int | None = None
             result["priority_threshold"] = thr
             _log(f"积分降级阈值：{thr:g}（priority 策略热生效）"
                  + ("，已关闭积分感知" if thr <= 0 else "") + "。")
+
+        if "credits_floor" in body:
+            try:
+                floor = pool.set_credits_floor(body.get("credits_floor"))
+            except ValueError as exc:
+                raise HTTPException(400, str(exc))
+            result["credits_floor"] = floor
+            _log(f"积分停用阈值：{floor:g}（硬闸门热生效，余额 ≤ 该值的账号"
+                 "任何策略都不再路由）。")
 
         if "enabled" in body:
             enabled = bool(body.get("enabled"))

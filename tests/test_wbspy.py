@@ -6779,8 +6779,8 @@ class TestWbConversationsRoute(unittest.TestCase):
 class TestCreditsGate(unittest.TestCase):
     """积分硬闸门：缓存 ≤0 的账号不再被选（烧穿防护）。"""
 
-    def _pool(self, credits_cache):
-        from wbspy.store import load_config, save_config
+    def _pool(self, credits_cache, floor=None):
+        from unittest.mock import patch
         from wbspy.pool import AccountPool
         from wbspy.document import Document
         docs = [Document(raw={"channel": "workbuddy",
@@ -6789,9 +6789,21 @@ class TestCreditsGate(unittest.TestCase):
                                        "domain": "www.workbuddy.cn"}},
                         uid=f"u{i}", token=f"t{i}") for i in range(2)]
         pool = AccountPool(docs)
-        cfg = load_config()
-        cfg.setdefault("gateway", {})["credits_cache"] = credits_cache
-        save_config(cfg)
+        # 不写真实配置文件（测试间会互相污染）：mock 缓存读 + 写共用同一字典，
+        # 并固定轮换策略（用户真实配置可能是 priority，会干扰断言）
+        cache = dict(credits_cache)
+        patches = [patch.object(type(pool), "_credits_cache", lambda self: cache),
+                   patch.object(type(pool), "_distribution",
+                                lambda self: "round-robin"),
+                   patch.object(type(pool), "remember_credits",
+                                lambda self, uid, total: cache.update(
+                                    {str(uid): {"total": total, "at": 1}}))]
+        if floor is not None:
+            patches.append(patch.object(type(pool), "_credits_floor",
+                                        lambda self: floor))
+        for p in patches:
+            p.start()
+            self.addCleanup(p.stop)
         return pool
 
     def test_exhausted_account_skipped(self):
@@ -6811,3 +6823,14 @@ class TestCreditsGate(unittest.TestCase):
         self.assertTrue(pool._credits_exhausted(doc))     # 上游报额度尽 → 硬闸门
         picked = [pool.pick("m1").uid for _ in range(5)]
         self.assertNotIn("u0", picked)
+
+
+    def test_floor_threshold_configurable(self):
+        """停用阈值可配置：floor=50 时余额 30 的号直接停用（未到 0）。"""
+        pool = self._pool({"u0": {"total": 30, "at": 1}, "u1": {"total": 500, "at": 1}},
+                          floor=50)
+        picked = [pool.pick("m1").uid for _ in range(8)]
+        self.assertNotIn("u0", picked)                 # 30 ≤ floor 50 → 停用
+        pool2 = self._pool({"u0": {"total": 30, "at": 1}, "u1": {"total": 500, "at": 1}},
+                           floor=0)
+        self.assertIn("u0", [pool2.pick("m1").uid for _ in range(8)])
