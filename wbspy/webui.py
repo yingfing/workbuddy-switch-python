@@ -214,6 +214,7 @@ def create_web_app(pool: AccountPool, api_key: str = "", port: int | None = None
     sessions = LoginSessionManager()
     try:
         pool.start_auto_refresh()               # token 临期自动续期（后台线程）
+        pool.start_credits_sampler()            # 余额自动采样（烧穿速率数据源）
     except Exception:
         pass
 
@@ -418,16 +419,17 @@ def create_web_app(pool: AccountPool, api_key: str = "", port: int | None = None
                   for k, v in sorted(usage.items())]
         today = time.strftime("%Y-%m-%d")
         today_req = next((s["requests"] for s in series if s["date"] == today), 0)
-        # 烧穿速率：总额度 ÷ 最近 1 小时请求量 → 预计还能用几小时。
-        # 口径说明：账本记的是请求数不是积分扣减额，此值为「按当前节奏还能
-        # 打多少次请求」的近似， credits 未知或近 1 小时无请求时不给数。
-        reqs_1h = LEDGER.recent_stats(3600)["requests"]
+        # 烧穿速率：余额差值法（真实账单口径）。速率 = Σ余额下降量 ÷ 时间窗，
+        # 剩余小时 = 总余额 ÷ 速率。采样不足（每账号 < 2 条历史）时不给数，
+        # 不再用请求数近似——倍率/agent 多轮会把请求数口径偏差拉到几十倍。
+        rate_info = pool.credits_rate()
         burn = None
-        if credits_known and reqs_1h > 0 and credits_sum > 0:
+        if credits_known and credits_sum > 0 and rate_info.get("rate"):
+            rate = rate_info["rate"]
             burn = {"credits_total": round(credits_sum, 1),
-                    "requests_1h": reqs_1h,
-                    "hours_left": round(credits_sum / reqs_1h, 1),
-                    "requests_left": int(credits_sum // reqs_1h)}
+                    "rate_per_hour": round(rate, 1),
+                    "hours_left": round(credits_sum / rate, 1),
+                    "window_h": round(rate_info["window_s"] / 3600, 1)}
         gw_state = app.state.mobile_gateway.status()
         alive = len(pool.healthy("*")) if hasattr(pool, "healthy") else None
         mobile_enabled = bool((load_config().get("mobile") or {}).get("enabled"))

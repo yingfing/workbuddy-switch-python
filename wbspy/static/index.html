@@ -1152,7 +1152,7 @@ const _dashUsage = {range: 7, metric: 'requests', data: null, meta: null};
 function renderDashUsage(usage) {
   _dashUsage.data = usage.series || [];
   _dashUsage.meta = usage;
-  // 烧穿速率卡：总额度 ÷ 近 1 小时请求量 → 预计还能用几小时
+  // 烧穿速率卡：余额差值法（真实账单口径）——余额采样不足时不显示
   const burnBox = $('#dashBurn');
   if (burnBox) {
     const b = usage.burn;
@@ -1160,10 +1160,10 @@ function renderDashUsage(usage) {
     if (b) {
       const h = b.hours_left, sev = h >= 24 ? 'var(--ok)' : h >= 6 ? 'var(--warn)' : 'var(--err)';
       burnBox.innerHTML = `<div class="card" style="border-left:3px solid ${sev}">
-        <div style="font-size:11px;color:var(--dim)" data-i18n="tburn0">🔥 烧穿速率</div>
+        <div style="font-size:11px;color:var(--dim)" data-i18n="tburn0">🔥 烧穿速率（按账单差值实测）</div>
         <div style="font-size:22px;font-weight:600;color:${sev}">≈ ${h} 小时</div>
-        <div style="font-size:11px;color:var(--dim)" title="总额度 ÷ 最近 1 小时请求量（按请求数近似，非积分精确扣减）">
-          余 ${_dashFmt(b.credits_total)} 分 ÷ 近 1 时 ${b.requests_1h} 次 ≈ 还能 ${_dashFmt(b.requests_left)} 次</div>
+        <div style="font-size:11px;color:var(--dim)" title="扣减速率来自余额采样差值（签到/充值已剔除），含模型倍率与 agent 多轮的真实消耗">
+          余 ${_dashFmt(b.credits_total)} 分 · 速率 ${b.rate_per_hour} 分/时（近 ${b.window_h}h 实测）</div>
       </div>`;
     }
   }

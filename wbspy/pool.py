@@ -339,16 +339,65 @@ class AccountPool:
         return v if isinstance(v, dict) else {}
 
     def remember_credits(self, uid: str, total) -> None:
-        """缓存某账号的剩余积分（网页「查询余额」时调用，重启不丢）。"""
+        """缓存某账号的剩余积分（网页「查询余额」/自动采样时调用，重启不丢）。
+
+        同时追加采样历史（gateway.credits_history，每账号留 72 条）：
+        烧穿速率 = 相邻两次余额差 ÷ 时间差——扣的是真实账单口径，
+        模型倍率/agent 多轮全部自动包含，不用逆向计费流水。
+        """
         if not isinstance(total, (int, float)) or isinstance(total, bool):
             return
         from .store import load_config, save_config
         cfg = load_config()
-        cache = cfg.setdefault("gateway", {}).get("credits_cache")
+        gw = cfg.setdefault("gateway", {})
+        cache = gw.get("credits_cache")
         cache = cache if isinstance(cache, dict) else {}
         cache[str(uid)] = {"total": total, "at": time.time()}
-        cfg["gateway"]["credits_cache"] = cache
+        gw["credits_cache"] = cache
+        hist = gw.get("credits_history")
+        hist = hist if isinstance(hist, dict) else {}
+        samples = hist.get(str(uid))
+        samples = samples if isinstance(samples, list) else []
+        samples.append([time.time(), total])
+        gw["credits_history"] = {**hist, str(uid): samples[-72:]}
         save_config(cfg)
+
+    def credits_rate(self, window_s: float = 6 * 3600) -> dict:
+        """近 window_s 秒的真实积分扣减速率（按余额差值，credits/小时）。
+
+        只把「余额下降」的采样对计入扣减（上升=签到/充值，剔除）；
+        无可用样本返回 {"rate": None}。多账号取各账号速率之和——
+        这是池口径：总余额 ÷ 池总速率 = 还能用几小时。
+        """
+        hist = {}
+        try:
+            from .store import load_config
+            hist = (load_config().get("gateway") or {}).get("credits_history") or {}
+        except Exception:
+            return {"rate": None, "window_s": window_s}
+        now = time.time()
+        spent = 0.0
+        span_lo = span_hi = None            # 实际观测到扣减的时间跨度
+        for samples in hist.values():
+            if not isinstance(samples, list):
+                continue
+            for (t0, v0), (t1, v1) in zip(samples, samples[1:]):
+                if not all(isinstance(x, (int, float))
+                           for x in (t0, v0, t1, v1)):
+                    continue
+                if t1 <= t0 or t1 < now - window_s:
+                    continue                      # 时间倒流或窗口外（按窗口终点判）
+                drop = v0 - v1
+                if drop > 0:
+                    spent += drop
+                    span_lo = t0 if span_lo is None else min(span_lo, t0)
+                    span_hi = t1 if span_hi is None else max(span_hi, t1)
+        # 速率分母用实际观测跨度（而非整个窗口）：采样只覆盖 1 小时但
+        # 窗口 6 小时时，除以 6 会把速率低估 6 倍——老板要的是真实节奏
+        span = max(60.0, span_hi - span_lo) if span_lo is not None else None
+        rate = spent / span * 3600 if span else None
+        return {"rate": rate if rate and rate > 0 else None,
+                "spent": round(spent, 1), "window_s": window_s}
 
     def _pick_by_credits(self, ordered: list) -> Document:
         """priority 策略取号（ordered 已按拖拽顺序排好，同组内）。
@@ -703,6 +752,35 @@ class AccountPool:
         } for doc, rows in self._models_by_account_raw(ttl)]
 
     # -- 后台 token 自动刷新 -----------------------------------------------------
+
+    def start_credits_sampler(self, interval_sec: int = 600) -> threading.Thread:
+        """余额自动采样线程：每 interval 秒静默查一次各账号余额（只读不耗积分）。
+
+        采样越密，烧穿速率（余额差值法）越准。只对声明 credits 能力、
+        非 protected_token 的账号查；单账号失败静默跳过。
+        """
+        def worker(stop: threading.Event) -> None:
+            from .store import load_accounts
+            from .upstream import UpstreamError
+            while not stop.wait(5):               # 先等启动热身，再进周期
+                for d in load_accounts():
+                    if stop.is_set():
+                        break
+                    if ("credits" not in d.capabilities or d.protected_token
+                            or not d.token):
+                        continue
+                    try:
+                        cli = self.clients.get(_key(d)) or _client_for(d)
+                        self.remember_credits(d.uid, cli.credits().get("total"))
+                    except UpstreamError:
+                        pass                      # 凭据失效等，静默下轮再试
+                    except Exception:
+                        pass
+                stop.wait(max(1, interval_sec - 5))
+        stop_ev = threading.Event()
+        thread = threading.Thread(target=worker, args=(stop_ev,), daemon=True)
+        thread.start()
+        return thread
 
     def start_auto_refresh(self, interval_sec: int = 300) -> threading.Thread:
         """后台循环：凭据临期（<10 分钟）或已过期即用 refresh_token 续期。
