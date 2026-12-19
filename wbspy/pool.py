@@ -394,6 +394,19 @@ class AccountPool:
         if session and self.session_map.get(session, (None,))[0] == k:
             self.session_map.pop(session, None)
 
+    def _credits_exhausted(self, doc) -> bool:
+        """硬闸门：缓存积分 ≤0 视为耗尽，任何策略都不再选它（防烧穿）。
+
+        数据源两个：网页「查询余额」的缓存；上游报 upstream_quota 错误时
+        由 apply_error 直接写 0（不等用户手动查余额）。
+        """
+        if "chat" not in doc.capabilities:
+            return False                     # 非推理渠道（纯签到号）不适用
+        rec = self._credits_cache().get(doc.uid)
+        total = rec.get("total") if isinstance(rec, dict) else None
+        return isinstance(total, (int, float)) and not isinstance(total, bool) \
+            and total <= 0
+
     def pick(self, model: str, exclude: set | None = None,
              session: str | None = None, lane: str | None = "workbuddy") -> Document | None:
         """按分配策略选择健康账号；session 给定时优先粘住上次用的号。
@@ -411,7 +424,9 @@ class AccountPool:
             if bound:
                 k = bound[0]
                 doc = self.documents.get(k)
-                if doc is not None and k not in exclude and self._is_usable(doc, model, now, lane=lane):
+                if doc is not None and k not in exclude \
+                        and not self._credits_exhausted(doc) \
+                        and self._is_usable(doc, model, now, lane=lane):
                     self.session_map[session] = (k, now)
                     self.last_used[k] = now
                     return doc
@@ -419,6 +434,12 @@ class AccountPool:
 
         candidates = [d for d in self.documents.values()
                       if _key(d) not in exclude and self._is_usable(d, model, now, lane=lane)]
+        exhausted = [d for d in candidates if self._credits_exhausted(d)]
+        if exhausted and len(exhausted) < len(candidates):
+            candidates = [d for d in candidates if not self._credits_exhausted(d)]
+        elif exhausted:
+            # 全池积分耗尽：回退原候选（服务不断供，上游会拒绝并按错误处理）
+            candidates = exhausted
         if not candidates:
             return None
 
@@ -463,6 +484,10 @@ class AccountPool:
                 del self.session_map[s]
         elif error.code == "upstream_quota":
             self.cooldowns.set(k, model, 1800)       # 额度尽是持久状态：冷却 30 分钟
+            try:
+                self.remember_credits(doc.uid, 0)    # 硬闸门：即刻标记积分耗尽
+            except Exception:
+                pass
         elif error.kind in ("rate", "model", "channel"):
             self.cooldowns.set(k, model, error.retry_after or DEFAULT_MODEL_COOLDOWN)
         elif error.upstream_status >= 500 or error.code == "upstream_transport_error":

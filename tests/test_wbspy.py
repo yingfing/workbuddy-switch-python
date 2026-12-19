@@ -6774,3 +6774,40 @@ class TestWbConversationsRoute(unittest.TestCase):
             self.assertEqual(r.json()["count"], 0)
             r = c.get("/v1/wb/conversations?uid=u-ok&size=5")
             self.assertEqual(r.json()["count"], 1)
+
+
+class TestCreditsGate(unittest.TestCase):
+    """积分硬闸门：缓存 ≤0 的账号不再被选（烧穿防护）。"""
+
+    def _pool(self, credits_cache):
+        from wbspy.store import load_config, save_config
+        from wbspy.pool import AccountPool
+        from wbspy.document import Document
+        docs = [Document(raw={"channel": "workbuddy",
+                              "account": {"uid": f"u{i}", "nickname": f"号{i}"},
+                              "auth": {"token": f"t{i}", "expiresAt": 9999999999999,
+                                       "domain": "www.workbuddy.cn"}},
+                        uid=f"u{i}", token=f"t{i}") for i in range(2)]
+        pool = AccountPool(docs)
+        cfg = load_config()
+        cfg.setdefault("gateway", {})["credits_cache"] = credits_cache
+        save_config(cfg)
+        return pool
+
+    def test_exhausted_account_skipped(self):
+        pool = self._pool({"u0": {"total": 0, "at": 1}, "u1": {"total": 500, "at": 1}})
+        for _ in range(10):
+            self.assertEqual(pool.pick("m1").uid, "u1")   # 永不选耗尽号
+
+    def test_all_exhausted_fallback(self):
+        pool = self._pool({"u0": {"total": 0, "at": 1}, "u1": {"total": 0, "at": 1}})
+        self.assertIsNotNone(pool.pick("m1"))             # 全耗尽不断供
+
+    def test_upstream_quota_marks_exhausted(self):
+        from wbspy.upstream import UpstreamError
+        pool = self._pool({})
+        doc = next(iter(pool.documents.values()))
+        pool.apply_error(doc, UpstreamError(402, "upstream_quota", "额度尽"), "m1")
+        self.assertTrue(pool._credits_exhausted(doc))     # 上游报额度尽 → 硬闸门
+        picked = [pool.pick("m1").uid for _ in range(5)]
+        self.assertNotIn("u0", picked)
