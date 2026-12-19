@@ -20,6 +20,7 @@
 from __future__ import annotations
 
 import asyncio
+import functools
 import json
 import os
 import re
@@ -28,7 +29,8 @@ import time
 from collections import OrderedDict
 from typing import Any, Iterator
 
-from fastapi import FastAPI, Header, HTTPException, Request
+from fastapi import (FastAPI, Header, HTTPException, Request,
+                     WebSocket, WebSocketDisconnect)
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from starlette.concurrency import run_in_threadpool
 
@@ -40,6 +42,23 @@ from .usage import LEDGER, estimate_tokens
 from .upstream import EMBEDDING_MODELS, UpstreamError
 
 MODEL_TTL_SEC = 300
+
+
+def _key_ok(presented: str, key: str) -> bool:
+    """网关密钥比对（HTTP 中间件与 WebSocket 握手共用同一套逻辑）。
+
+    ``key`` 为空表示未启用鉴权（--allow-insecure），一律放行。接受
+    ``Bearer <key>`` 与裸 key 两种写法，比较前去掉首尾空白。
+    """
+    if not key:
+        return True
+    return (presented or "").strip() in (f"Bearer {key}", key)
+
+
+def _presented_key(raw: str) -> str:
+    """从 ``Authorization`` / ``X-Wbspy-Key`` 的值里剥掉 Bearer 前缀。"""
+    raw = (raw or "").strip()
+    return raw[7:].strip() if raw[:7].lower() == "bearer " else raw
 
 # ── 历史缓存（进程内）─────────────────────────────────────────────────
 # 冷加载要 60~100 秒（云端重放整个 session/load），客户端进会话等不起。
@@ -1007,6 +1026,48 @@ def create_app(pool: AccountPool, api_key: str = "") -> FastAPI:
             "models_full": data["models"],
         })
 
+    @app.get("/v1/wb/conversations")
+    def wb_conversations(request: Request) -> JSONResponse:
+        """只读：各账号在 WorkBuddy 的云端对话列表（console 面）。
+
+        每个有 consoleToken 的账号各拉一页；?uid=<账号uid前缀或全量> 过滤
+        单个账号，?size=N 每账号条数（默认 20）。只 GET 不写——发起对话
+        以后再说。单账号失败不影响其余账号（errors 里留痕）。
+        """
+        from .acp_agent import AcpAgent, pick_agent_doc
+        uid_filter = (request.query_params.get("uid") or "").lower()
+        try:
+            size = max(1, min(int(request.query_params.get("size") or 20), 100))
+        except ValueError:
+            size = 20
+        out, errors = [], []
+        for doc in list(pool.documents.values()):
+            raw = getattr(doc, "raw", {}) or {}
+            uid = str(getattr(doc, "uid", "") or
+                      ((raw.get("account") or {}).get("uid") or ""))
+            if uid_filter and uid_filter not in uid.lower():
+                continue
+            if not ((raw.get("auth") or {}).get("consoleToken")):
+                errors.append({"uid": uid[:12], "error": "无 consoleToken（未短信授权）"})
+                continue
+            try:
+                convs = AcpAgent(doc).list_conversations(size)
+            except Exception as exc:                  # noqa: BLE001
+                errors.append({"uid": uid[:12], "error": repr(exc)})
+                continue
+            out.append({
+                "uid": uid,
+                "nickname": (raw.get("account") or {}).get("nickname") or "",
+                "conversations": [{
+                    "id": c.get("id"),
+                    "title": c.get("title") or c.get("name"),
+                    "updated_at": c.get("updatedAt") or c.get("updated_at"),
+                    "agent": bool(c.get("link")),   # 有 link 即 ACP 智能体会话
+                } for c in convs],
+            })
+        return JSONResponse({"object": "list", "count": len(out),
+                             "accounts": out,
+                             "errors": errors or None})
     @app.get("/v1/models")
     def models(authorization: str = Header("")) -> dict:
         now = time.time()
@@ -1242,6 +1303,7 @@ def create_app(pool: AccountPool, api_key: str = "") -> FastAPI:
         model="agent" 自动建新会话；model="agent:<会话id>" 复用指定会话；
         头 X-Agent-Conversation 优先级最高。任务 = messages 最后一条 user
         内容；可选头 X-Agent-Timeout 覆盖等待上限（秒，默认 240）。
+        可选 body agent.model 或头 X-Agent-Model 指定云端模型（未实测字段）。
         """
         from .acp_agent import AcpAgent, AcpError, pick_agent_doc
         msgs = raw.get("messages") or []
@@ -1265,11 +1327,16 @@ def create_app(pool: AccountPool, api_key: str = "") -> FastAPI:
             max_wait = float(request.headers.get("x-agent-timeout") or 240)
         except ValueError:
             max_wait = 240.0
+        model_choice = (raw.get("agent") or {}).get("model") \
+            or request.headers.get("x-agent-model") or None
         _gw_log(f"[agent] DSH 派任务：{prompt[:60]}…（会话 {conv or '新'}，"
-                f"账号 {doc.uid[:8]}…）")
+                f"账号 {doc.uid[:8]}…"
+                + (f"，模型 {model_choice}" if model_choice else "") + "）")
         agent = AcpAgent(doc)
         try:
-            result = await run_in_threadpool(agent.run, prompt, conv, max_wait)
+            result = await run_in_threadpool(
+                functools.partial(agent.run, prompt, conv, max_wait,
+                                  model=model_choice))
         except AcpError as exc:
             LEDGER.record(model=model, error="agent_drive", account=doc.uid[:12])
             return JSONResponse({"error": {"message": f"ACP 驱动失败：{exc}",
@@ -1618,6 +1685,111 @@ def create_app(pool: AccountPool, api_key: str = "") -> FastAPI:
     @app.get("/v1/embedding-models")
     def embedding_models(authorization: str = Header("")) -> dict:
         return {"data": list(EMBEDDING_MODELS)}
+
+    # -- 浏览器扩展中继：无缝调试端口，扩展用 WebSocket 主动连上门 ----------
+    # 受管机器不需要开放 9222 / --remote-debugging-port 之类入站端口；网关
+    # 只做转发（指令 -> 扩展，结果 <- 扩展），动作语义在扩展侧实现。
+    # 鉴权沿用 app.state.gw_key：WS 用 ?key=，HTTP 沿用 auth_middleware。
+    from .browser_relay import (
+        BrowserRelay, RelayError, describe_actions as _describe_actions,
+        resolve_timeout as _resolve_timeout,
+    )
+
+    app.state.browser_relay = BrowserRelay(log=lambda m: _gw_log(f"[browser] {m}"))
+
+    def _relay() -> BrowserRelay:
+        return app.state.browser_relay
+
+    def _ws_key_ok(websocket: WebSocket) -> tuple:
+        """WS 握手鉴权：?key= / X-Wbspy-Key / Authorization 任一即可。
+
+        ``?key=`` 既可以是完整密钥，也可以带 ``Bearer `` 前缀（与 HTTP 头
+        完全等价）。读 app.state.gw_key，所以「网关」页改密钥后对新连接立即
+        生效（已建立的连接不受影响）。
+        """
+        key = str(app.state.gw_key or "")
+        presented = (websocket.query_params.get("key")
+                     or websocket.headers.get("x-wbspy-key")
+                     or websocket.headers.get("authorization")
+                     or "")
+        return _key_ok(_presented_key(presented), key)
+
+    @app.websocket("/v1/browser/ws")
+    async def browser_ws(websocket: WebSocket) -> None:
+        """浏览器扩展连接入口。
+
+        握手：扩展连上后先发
+
+            {"type":"hello","clientId":"...","info":{"ua":"..."}}
+
+        网关回 ``{"type":"welcome","clientId":"..."}``，此后双向收发：网关
+        下发 ``{id, action, params}``，扩展回 ``{id, ok, result|error}``。
+        鉴权：``?key=<网关密钥>``（或 X-Wbspy-Key / Authorization 头）。
+        """
+        if not _ws_key_ok(websocket):
+            # 握手前就拒：关闭码 4401，扩展侧据此提示「密钥不对」
+            await websocket.close(code=4401, reason="invalid gateway key")
+            _gw_log("[browser] ✗ 扩展 WS 鉴权失败（密钥与网关设置不一致）")
+            return
+        await websocket.accept()
+        try:
+            await _relay().serve(websocket)
+        except WebSocketDisconnect:
+            pass
+        except Exception as exc:                          # noqa: BLE001
+            _gw_log(f"[browser] 扩展连接异常：{type(exc).__name__}: {exc}")
+
+    @app.get("/v1/browser/clients")
+    def browser_clients(authorization: str = Header("")) -> dict:
+        """列出当前在线的浏览器扩展。"""
+        rows = _relay().clients()
+        return {"ok": True, "connected": len(rows), "clients": rows}
+
+    @app.get("/v1/browser/status")
+    def browser_status(authorization: str = Header("")) -> dict:
+        """简版状态：在线数 + 客户端列表 + 动作目录（网关自我描述）。"""
+        rows = _relay().clients()
+        return {"ok": True, "connected": len(rows), "clients": rows,
+                "actions": _describe_actions()}
+
+    @app.post("/v1/browser/exec")
+    def browser_exec(body: dict, authorization: str = Header("")) -> dict:
+        """下发指令给浏览器扩展。
+
+        请求体 ``{clientId?, action, params?, timeout?}``。不指定 clientId 时
+        广播给所有在线扩展、取最先成功的回包。成功返回扩展原始回包内容；
+        中继层失败统一 ``{ok:false, error, code}``，HTTP 码 400/503/504/502。
+        """
+        if not isinstance(body, dict):
+            raise HTTPException(400, "请求体须为 JSON 对象。")
+        action = str(body.get("action") or "").strip()
+        if not action:
+            raise HTTPException(400, "缺少 action（截图用 'screenshot'、读页面用 "
+                                     "'read_dom'，完整清单见 /v1/browser/status）。")
+        params = body.get("params")
+        if params is not None and not isinstance(params, dict):
+            raise HTTPException(400, "params 须为 JSON 对象。")
+        client_id = str(body.get("clientId") or "").strip()
+        timeout = body.get("timeout")
+        used = _resolve_timeout(action, timeout)
+        t0 = time.time()
+        try:
+            res = _relay().execute(action, params or {}, client_id, timeout)
+        except RelayError as exc:
+            _gw_log(f"[browser] {action} → {client_id or '广播'} 失败："
+                    f"{exc.code} {str(exc.message)[:120]}")
+            return JSONResponse(status_code=exc.status,
+                                content={"ok": False, "error": exc.message,
+                                         "code": exc.code, "action": action,
+                                         "clientId": client_id or None,
+                                         "timeout": used})
+        out = res if isinstance(res, dict) else {"ok": True, "result": res}
+        _gw_log(f"[browser] {action} → {client_id or '广播'} 完成"
+                f"（{int((time.time() - t0) * 1000)}ms）")
+        return {"ok": bool(out.get("ok", True)), "result": out.get("result"),
+                "error": out.get("error"), "id": out.get("id"),
+                "action": action, "clientId": client_id or None,
+                "ms": int((time.time() - t0) * 1000)}
 
     return app
 

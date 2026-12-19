@@ -300,7 +300,8 @@ class LobsterCheckin:
 # -- 码道 CodeArts ------------------------------------------------------------
 
 class CodeartsCheckin:
-    """码道活动福利每日领取：CDP 驱动系统浏览器（无 token 体系，走持久 profile）。"""
+    """码道活动福利每日领取：默认 snap IDE 通道纯 HTTP（issue #1，
+    headless 可用）；无 AK/SK 或 snap 失败时降级 CDP 浏览器。"""
 
     def __init__(self, doc, log=print):
         self.doc = doc
@@ -308,6 +309,14 @@ class CodeartsCheckin:
 
     def run(self) -> dict:
         from .codearts_browser import checkin_by_browser
+        try:
+            from .codearts_snap import checkin_snap
+            out = checkin_snap(self.doc, self.log)
+            if out.get("kind") != "skipped":
+                return out
+            self.log(f"    codearts: snap 通道无活动（{out.get('message')}），降级浏览器")
+        except Exception as exc:                     # noqa: BLE001
+            self.log(f"    codearts: snap 通道失败（{str(exc)[:100]}），降级浏览器")
         return checkin_by_browser(self.log)
 
 

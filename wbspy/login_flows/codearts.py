@@ -84,5 +84,9 @@ def poll(ticket: Ticket) -> "Document | None":
         "domain_id": cred.get("domain_id", ""),
         "user_id": cred.get("user_id", ""),
         "user_name": cred.get("user_name", ""),
+        # 续期材料（issue #2）：ticket 重取用，security_token 2 小时过期后
+        # 可凭 ticket_id+secret 再拉一套新凭据（协议未实测）
+        "ticket_id": ticket.state,
+        "ticket_secret": ticket.code,
     }
     return doc

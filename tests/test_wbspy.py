@@ -6708,3 +6708,106 @@ class TestAgentRoute(unittest.TestCase):
         c, _app = _gw_client(pool)
         ids = [m["id"] for m in c.get("/v1/models").json()["data"]]
         self.assertIn("agent", ids)
+
+    def test_agent_route_model_passthrough(self):
+        """body agent.model / 头 X-Agent-Model 透传到 AcpAgent.run。"""
+        from unittest.mock import patch, MagicMock
+        from wbspy.pool import AccountPool
+        pool = AccountPool([self._doc()])
+        c, _app = _gw_client(pool)
+        for case in ({"agent": {"model": "hy4flash"}},):
+            fake = MagicMock(return_value={"reply": "ok", "thought": "",
+                                           "tools": [], "conversation_id": "c1",
+                                           "session_id": "s1"})
+            with patch("wbspy.acp_agent.AcpAgent.run", fake), \
+                 patch("wbspy.acp_agent.AcpAgent.__init__",
+                       lambda self, doc, **k: None):
+                r = c.post("/v1/chat/completions",
+                           json={"model": "agent", "stream": False, **case,
+                                 "messages": [{"role": "user", "content": "hi"}]},
+                           headers={"X-Agent-Model": ""})
+            kwargs = fake.call_args
+            self.assertIn("hy4flash", str(kwargs))
+
+
+class TestWbConversationsRoute(unittest.TestCase):
+    """只读对话列表：/v1/wb/conversations。"""
+
+    def _doc(self, uid="u-1", console=True):
+        from wbspy.document import Document
+        raw = {"account": {"uid": uid, "nickname": "号" + uid[-3:]},
+               "auth": {"token": "t", "expiresAt": 9999999999999,
+                        "domain": "www.workbuddy.cn"}}
+        if console:
+            raw["auth"]["consoleToken"] = "ct"
+        return Document(raw=raw, uid=uid, token="t")
+
+    def test_lists_per_account_and_masks_failures(self):
+        from unittest.mock import patch, MagicMock
+        from wbspy.pool import AccountPool
+        pool = AccountPool([self._doc("u-ok"), self._doc("u-no", console=False)])
+        c, _app = _gw_client(pool)
+        fake = MagicMock(return_value=[{"id": "c9", "title": "建站任务",
+                                        "updatedAt": "2026-12-05", "link": "x"}])
+        with patch("wbspy.acp_agent.AcpAgent.list_conversations", fake), \
+             patch("wbspy.acp_agent.AcpAgent.__init__", lambda self, d, **k: None):
+            r = c.get("/v1/wb/conversations")
+        self.assertEqual(r.status_code, 200)
+        body = r.json()
+        self.assertEqual(body["count"], 1)          # 无授权账号只进 errors
+        acc = body["accounts"][0]
+        self.assertEqual(acc["uid"], "u-ok")
+        self.assertTrue(acc["conversations"][0]["agent"])
+        self.assertIn("consoleToken", body["errors"][0]["error"])
+        self.assertEqual(fake.call_args.args[-1], 20)   # 默认 size
+
+    def test_uid_filter_and_size(self):
+        from unittest.mock import patch, MagicMock
+        from wbspy.pool import AccountPool
+        pool = AccountPool([self._doc("u-ok")])
+        c, _app = _gw_client(pool)
+        with patch("wbspy.acp_agent.AcpAgent.list_conversations",
+                   MagicMock(return_value=[])), \
+             patch("wbspy.acp_agent.AcpAgent.__init__",
+                   lambda self, d, **k: None):
+            r = c.get("/v1/wb/conversations?uid=bad")
+            self.assertEqual(r.json()["count"], 0)
+            r = c.get("/v1/wb/conversations?uid=u-ok&size=5")
+            self.assertEqual(r.json()["count"], 1)
+
+
+class TestCreditsGate(unittest.TestCase):
+    """积分硬闸门：缓存 ≤0 的账号不再被选（烧穿防护）。"""
+
+    def _pool(self, credits_cache):
+        from wbspy.store import load_config, save_config
+        from wbspy.pool import AccountPool
+        from wbspy.document import Document
+        docs = [Document(raw={"channel": "workbuddy",
+                              "account": {"uid": f"u{i}", "nickname": f"号{i}"},
+                              "auth": {"token": f"t{i}", "expiresAt": 9999999999999,
+                                       "domain": "www.workbuddy.cn"}},
+                        uid=f"u{i}", token=f"t{i}") for i in range(2)]
+        pool = AccountPool(docs)
+        cfg = load_config()
+        cfg.setdefault("gateway", {})["credits_cache"] = credits_cache
+        save_config(cfg)
+        return pool
+
+    def test_exhausted_account_skipped(self):
+        pool = self._pool({"u0": {"total": 0, "at": 1}, "u1": {"total": 500, "at": 1}})
+        for _ in range(10):
+            self.assertEqual(pool.pick("m1").uid, "u1")   # 永不选耗尽号
+
+    def test_all_exhausted_fallback(self):
+        pool = self._pool({"u0": {"total": 0, "at": 1}, "u1": {"total": 0, "at": 1}})
+        self.assertIsNotNone(pool.pick("m1"))             # 全耗尽不断供
+
+    def test_upstream_quota_marks_exhausted(self):
+        from wbspy.upstream import UpstreamError
+        pool = self._pool({})
+        doc = next(iter(pool.documents.values()))
+        pool.apply_error(doc, UpstreamError(402, "upstream_quota", "额度尽"), "m1")
+        self.assertTrue(pool._credits_exhausted(doc))     # 上游报额度尽 → 硬闸门
+        picked = [pool.pick("m1").uid for _ in range(5)]
+        self.assertNotIn("u0", picked)
