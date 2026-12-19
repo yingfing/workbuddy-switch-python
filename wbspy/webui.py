@@ -409,8 +409,8 @@ def create_web_app(pool: AccountPool, api_key: str = "", port: int | None = None
                 credits_known += 1
             if r["api_ready"]:
                 api_ready += 1
-        # 7 天用量序列（按天：请求/错误/token）
-        usage = LEDGER.summary(7)
+        # 30 天用量序列（按天：请求/错误/token）——概览图前端可切 7/30 天窗口
+        usage = LEDGER.summary(30)
         series = [{"date": k,
                    "requests": v.get("requests", 0),
                    "errors": v.get("errors", 0),
@@ -418,6 +418,16 @@ def create_web_app(pool: AccountPool, api_key: str = "", port: int | None = None
                   for k, v in sorted(usage.items())]
         today = time.strftime("%Y-%m-%d")
         today_req = next((s["requests"] for s in series if s["date"] == today), 0)
+        # 烧穿速率：总额度 ÷ 最近 1 小时请求量 → 预计还能用几小时。
+        # 口径说明：账本记的是请求数不是积分扣减额，此值为「按当前节奏还能
+        # 打多少次请求」的近似， credits 未知或近 1 小时无请求时不给数。
+        reqs_1h = LEDGER.recent_stats(3600)["requests"]
+        burn = None
+        if credits_known and reqs_1h > 0 and credits_sum > 0:
+            burn = {"credits_total": round(credits_sum, 1),
+                    "requests_1h": reqs_1h,
+                    "hours_left": round(credits_sum / reqs_1h, 1),
+                    "requests_left": int(credits_sum // reqs_1h)}
         gw_state = app.state.mobile_gateway.status()
         alive = len(pool.healthy("*")) if hasattr(pool, "healthy") else None
         mobile_enabled = bool((load_config().get("mobile") or {}).get("enabled"))
@@ -433,10 +443,11 @@ def create_web_app(pool: AccountPool, api_key: str = "", port: int | None = None
                          "credits_sum": credits_sum if credits_known else None,
                          "credits_known": credits_known},
             "usage": {"series": series, "today_requests": today_req,
-                      "week_requests": sum(s["requests"] for s in series),
-                      "week_tokens": sum(s["tokens"] for s in series),
-                      "week_errors": sum(s["errors"] for s in series),
-                      "recent": recent},
+                      "week_requests": sum(s["requests"] for s in series[-7:]),
+                      "week_tokens": sum(s["tokens"] for s in series[-7:]),
+                      "week_errors": sum(s["errors"] for s in series[-7:]),
+                      "recent": recent,
+                      "burn": burn},
             "checkin": last_round,
             "pool": {"alive": alive, "total": len(rows)},
             "mobile": {"enabled": mobile_enabled,

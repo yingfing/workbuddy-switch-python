@@ -6836,3 +6836,48 @@ class TestCreditsGate(unittest.TestCase):
         pool2 = self._pool({"u0": {"total": 30, "at": 1}, "u1": {"total": 500, "at": 1}},
                            floor=0)
         self.assertIn("u0", [pool2.pick("m1").uid for _ in range(8)])
+
+
+class TestDashBurnRate(unittest.TestCase):
+    """概览烧穿速率：总额度 ÷ 近 1 小时请求量 → hours_left。"""
+
+    def _client(self, credits, requests_1h=0):
+        from unittest.mock import patch
+        from wbspy.document import Document
+        from wbspy.pool import AccountPool
+        from wbspy import webui as W
+        doc = Document(raw={"channel": "workbuddy",
+                            "account": {"uid": "u1", "nickname": "号"},
+                            "auth": {"token": "t", "expiresAt": 9999999999999}},
+                       uid="u1", token="t")
+        pool = AccountPool([doc])
+        from fastapi.testclient import TestClient
+        from wbspy.webui import create_web_app
+        from wbspy import store
+        import tempfile
+        tmp = Path(tempfile.mkdtemp(prefix="wbspy-test-"))
+        with patch.object(type(pool), "_credits_cache",
+                          lambda self: {"u1": {"total": credits, "at": 1}} if credits is not None else {}), \
+             patch("wbspy.webui.load_accounts", lambda: [doc]), \
+             patch("wbspy.usage.LEDGER.recent_stats",
+                   lambda *a, **k: {"requests": requests_1h, "errors": 0,
+                                      "errors_by_code": {}, "window_s": 3600}), \
+             patch.object(store, "CONFIG_PATH", tmp/"c.json"):
+            client = TestClient(create_web_app(pool, api_key=""))
+            d = client.get("/api/dashboard").json()["data"]
+        return (d.get("usage") or {}).get("burn")
+
+    def test_burn_calc(self):
+        b = self._client(credits=100.0, requests_1h=10)
+        self.assertIsNotNone(b)
+        self.assertEqual(b["hours_left"], 10.0)      # 100 分 ÷ 10 次/时
+        self.assertEqual(b["requests_left"], 10)
+        self.assertEqual(b["credits_total"], 100.0)
+
+    def test_burn_none_without_credits_or_traffic(self):
+        self.assertIsNone(self._client(credits=None, requests_1h=10))
+        self.assertIsNone(self._client(credits=100.0, requests_1h=0))
+
+
+if __name__ == "__main__":
+    unittest.main()

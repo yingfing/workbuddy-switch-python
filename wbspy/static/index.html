@@ -322,8 +322,9 @@ th{text-transform:uppercase;font-size:10.5px;letter-spacing:.6px}
     <div id="healthBanner" class="healthBanner ok" hidden></div>
     <div class="dashCards" id="dashCards"></div>
     <div class="dashCharts">
+      <div id="dashBurn" hidden style="margin-bottom:8px"></div>
       <div class="card" style="margin-bottom:0">
-        <h2 data-i18n="te4408a">7 日用量 <span class="tag">网关 /v1 请求与 token（按天）</span></h2>
+        <h2 data-i18n="te4408a">用量趋势 <span class="tag">网关 /v1 · 可切换范围与指标</span></h2>
         <div id="dashUsageChart"></div>
       </div>
       <div class="card" style="margin-bottom:0">
@@ -1075,8 +1076,11 @@ const _DASH_COLORS = ['#4cc2ff','#8b7aff','#6ccb5f','#ffd426','#ff99a4','#00d4b8
 const _dashFmt = n => (n >= 1e6 ? (n/1e6).toFixed(1)+'M' : n >= 1e4 ? (n/1e3).toFixed(1)+'k'
                        : n >= 1000 ? (n/1000).toFixed(1)+'k' : String(n));
 function _last7Days() {
+  return _lastNDays(7);
+}
+function _lastNDays(n) {
   const out = [];
-  for (let i = 6; i >= 0; i--) {
+  for (let i = n - 1; i >= 0; i--) {
     const d = new Date(Date.now() - i * 86400000);
     out.push(d.toISOString().slice(0, 10));
   }
@@ -1144,31 +1148,63 @@ function renderDashCards(d) {
       <div class="sub">${c.sub}</div>
     </div>`).join('');
 }
+const _dashUsage = {range: 7, metric: 'requests', data: null, meta: null};
 function renderDashUsage(usage) {
+  _dashUsage.data = usage.series || [];
+  _dashUsage.meta = usage;
+  // 烧穿速率卡：总额度 ÷ 近 1 小时请求量 → 预计还能用几小时
+  const burnBox = $('#dashBurn');
+  if (burnBox) {
+    const b = usage.burn;
+    burnBox.hidden = !b;
+    if (b) {
+      const h = b.hours_left, sev = h >= 24 ? 'var(--ok)' : h >= 6 ? 'var(--warn)' : 'var(--err)';
+      burnBox.innerHTML = `<div class="card" style="border-left:3px solid ${sev}">
+        <div style="font-size:11px;color:var(--dim)" data-i18n="tburn0">🔥 烧穿速率</div>
+        <div style="font-size:22px;font-weight:600;color:${sev}">≈ ${h} 小时</div>
+        <div style="font-size:11px;color:var(--dim)" title="总额度 ÷ 最近 1 小时请求量（按请求数近似，非积分精确扣减）">
+          余 ${_dashFmt(b.credits_total)} 分 ÷ 近 1 时 ${b.requests_1h} 次 ≈ 还能 ${_dashFmt(b.requests_left)} 次</div>
+      </div>`;
+    }
+  }
+  _drawDashUsage();
+}
+function _drawDashUsage() {
+  const {range, metric, data, meta} = _dashUsage;
   const box = $('#dashUsageChart');
-  const days = _last7Days();
-  const map = {}; (usage.series || []).forEach(s => map[s.date] = s);
-  const data = days.map(dt => map[dt] || {date: dt, requests: 0, tokens: 0, errors: 0});
+  const n = Math.min(range, data.length);
+  const slice = data.slice(-n);
+  // 补齐前端日期轴（数据不足时左侧补零）
+  const days = _lastNDays(range);
+  const map = {}; slice.forEach(s => map[s.date] = s);
+  const full = days.map(dt => map[dt] || {date: dt, requests: 0, tokens: 0, errors: 0});
+  const maxV = Math.max(1, ...full.map(s => s[metric]));
   const W = 480, H = 200, PL = 40, PR = 12, PT = 14, PB = 26;
   const iw = W - PL - PR, ih = H - PT - PB;
-  const max = Math.max(1, ...data.map(s => s.requests));
-  const x = i => PL + (data.length === 1 ? iw/2 : iw * i / (data.length - 1));
-  const y = v => PT + ih - (ih * v / max);
-  const pts = data.map((s,i) => `${x(i)},${y(s.requests)}`).join(' ');
+  const x = i => PL + (full.length === 1 ? iw/2 : iw * i / (full.length - 1));
+  const y = v => PT + ih - (ih * v / maxV);
+  const pts = full.map((s,i) => `${x(i)},${y(s[metric])}`).join(' ');
   const area = `M${PL},${PT+ih} L${pts.split(' ').join(' L')} L${PL+iw},${PT+ih} Z`;
   const grid = [0,.5,1].map(f => {
-    const yy = PT + ih * f, v = Math.round(max * (1-f));
+    const yy = PT + ih * f, v = Math.round(maxV * (1-f));
     return `<line x1="${PL}" y1="${yy}" x2="${PL+iw}" y2="${yy}" stroke="var(--line-soft)"/>
             <text x="${PL-6}" y="${yy+4}" text-anchor="end" font-size="10" fill="var(--dim)">${_dashFmt(v)}</text>`;
   }).join('');
-  const bars = data.map((s,i) => {
+  const bars = full.map((s,i) => {
     const tip = `${s.date.slice(5)} · ${s.requests} 次 / ${_dashFmt(s.tokens)} tok` + (s.errors ? ` / ${s.errors} 错` : '');
-    return `<circle cx="${x(i)}" cy="${y(s.requests)}" r="7" fill="transparent" style="cursor:pointer"><title>${tip}</title></circle>
-            <circle cx="${x(i)}" cy="${y(s.requests)}" r="3" fill="var(--accent)"><title>${tip}</title></circle>`;
+    return `<circle cx="${x(i)}" cy="${y(s[metric])}" r="7" fill="transparent" style="cursor:pointer" onclick="_dashDay('${s.date}')"><title>${tip}</title></circle>
+            <circle cx="${x(i)}" cy="${y(s[metric])}" r="3" fill="var(--accent)"><title>${tip}</title></circle>`;
   }).join('');
-  const labels = data.map((s,i) =>
+  const step = range > 14 ? 5 : 1;
+  const labels = full.map((s,i) => i % step ? '' :
     `<text x="${x(i)}" y="${H-8}" text-anchor="middle" font-size="10" fill="var(--dim)">${s.date.slice(5)}</text>`).join('');
-  box.innerHTML = `<svg viewBox="0 0 ${W} ${H}" width="100%" height="${H}">
+  const btn = (r,m) => {
+    const on = _dashUsage.range === r && _dashUsage.metric === m;
+    return `<button class="btn sm ${on ? '' : 'ghost'}" style="padding:1px 8px" onclick="_dashToggle(${r},'${m}')">${r === 7 ? '7天' : '30天'}${m === 'requests' ? '·请求' : '·token'}</button>`;
+  };
+  box.innerHTML = `<div style="display:flex;gap:4px;margin-bottom:4px">
+      ${btn(7,'requests')}${btn(7,'tokens')}${btn(30,'requests')}${btn(30,'tokens')}</div>
+  <svg viewBox="0 0 ${W} ${H}" width="100%" height="${H}">
     <defs><linearGradient id="dgA" x1="0" y1="0" x2="0" y2="1">
       <stop offset="0" stop-color="var(--accent)" stop-opacity=".28"/>
       <stop offset="1" stop-color="var(--accent)" stop-opacity=".02"/></linearGradient></defs>
@@ -1177,7 +1213,16 @@ function renderDashUsage(usage) {
     <polyline points="${pts}" fill="none" stroke="var(--accent)" stroke-width="2" stroke-linejoin="round"/>
     ${bars}${labels}
   </svg>
-  <div class="pill" style="margin-top:6px">7 日合计 ${usage.week_requests||0} 次请求 · ${_dashFmt(usage.week_tokens||0)} tokens · ${usage.week_errors||0} 错误</div>`;
+  <div class="pill" style="margin-top:6px">近 ${range} 天 ${_dashFmt(full.reduce((a,s)=>a+s[metric],0))} ${metric === 'requests' ? '次请求' : 'tokens'} · 7 日合计 ${meta.week_requests||0} 次 · ${_dashFmt(meta.week_tokens||0)} tok · ${meta.week_errors||0} 错</div>
+  <div class="pill" id="dashDayPill" hidden style="margin-top:4px"></div>`;
+}
+function _dashToggle(r, m) { _dashUsage.range = r; _dashUsage.metric = m; _drawDashUsage(); }
+function _dashDay(date) {
+  const s = (_dashUsage.data || []).find(x => x.date === date);
+  const pill = $('#dashDayPill');
+  if (!pill) return;
+  pill.hidden = !s;
+  if (s) pill.innerHTML = `<b>${date}</b> · ${s.requests} 次请求 · ${_dashFmt(s.tokens)} tokens · ${s.errors} 错误`;
 }
 function renderDashDonut(byChannel) {
   const box = $('#dashDonut');
