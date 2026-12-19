@@ -1370,6 +1370,7 @@ def create_web_app(pool: AccountPool, api_key: str = "", port: int | None = None
             "distribution": str((cfg.get("gateway") or {}).get("distribution")
                                 or "round-robin"),
             "priority_threshold": pool._priority_threshold(),
+            "credits_floor": pool._credits_floor(),
             "fallback_groups": _fb_group_rows(),
             "port": (cfg.get("web") or {}).get("port") or "",
             "current_port": cur,
