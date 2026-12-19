@@ -6287,7 +6287,8 @@ class TestRefreshThrottle(unittest.TestCase):
         client = MagicMock()
         client.refresh.return_value = {"accessToken": "nt", "expiresIn": 900}
         k = next(iter(pool.documents))
-        with patch.object(pool, "clients", {k: client}):
+        with patch.object(pool, "clients", {k: client}), \
+             patch("wbspy.store.save_account"):
             pool._last_refresh[k] = _time.time()      # 刚续过（节流窗口内）
             pool.start_auto_refresh(interval_sec=3600)
             try:
@@ -6308,7 +6309,8 @@ class TestRefreshThrottle(unittest.TestCase):
         pool.event_log = events.append
         client = MagicMock()
         client.refresh.return_value = {"accessToken": "nt", "expiresIn": 900}
-        with patch.object(pool, "clients", {next(iter(pool.documents)): client}):
+        with patch.object(pool, "clients", {next(iter(pool.documents)): client}), \
+             patch("wbspy.store.save_account"):
             pool.start_auto_refresh(interval_sec=3600)
             try:
                 for _ in range(50):
