@@ -2,6 +2,15 @@
 
 全部 notable 变更按版本倒序记录。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。
 
+## [0.2.85] — 2026-12-19
+
+### 新增
+- **CodeArts VSCode 版登录通道（PKCE + DPoP，登录后彻底告别浏览器）**：逆向官方 vscode-codebot 插件 26.9.101（`docs/codearts-vscode-plugin.md`）落地 `wbspy/codearts_vscode.py`——浏览器授权仅首次（授权页 `/portal/authorize`，回调进面板 `/authorize`），此后凭据续期全程纯 HTTP：`refresh_token` → STS `/v1/oauth2/tokens`（DPoP proof）→ IAM `/v3.0/OS-CREDENTIAL/securitytokens` 换新 AK/SK（24h）→ 复用 snap IDE 签到通道。与 JetBrains ticket 流程双轨并存，续期自动优先 VSCode 通道。
+- **纯 Python P-256 ECDSA / DPoP**（零新依赖）：ES256 签名离线用例 + pycryptodome 独立验证；STO 端点真机探测确认 DPoP proof 被服务端接受（`STS5.1805 invalid authorization code`——proof 校验已通过、进入 code 校验阶段）。
+
+### 变更
+- codearts 渠道默认登录流程切到 `codearts-vscode`（旧 `codearts-ticket` 保留注册，降级回退）。
+
 ## [0.2.84] — 2026-12-19
 
 ### 新增

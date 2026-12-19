@@ -17,7 +17,7 @@ import uuid
 from ..channels import Channel, get_channel, methods_of
 from ..login import LOGIN_TIMEOUT_SEC, local_login
 from ..store import save_account
-from . import cline, codearts, gemini, loomy, minimax, qoder, raccoon
+from . import cline, codearts, codearts_vscode, gemini, loomy, minimax, qoder, raccoon
 from . import trae, workbuddy, lobsterai, zcode
 from . import doubao
 from .core import Ticket, doc_public
@@ -28,7 +28,8 @@ _FLOWS: dict[tuple[str, str], object] = {
     ("browser", "workbuddy-state"): workbuddy,
     ("qr", "minimax-device"): minimax,
     ("browser", "gemini-oauth"): gemini,
-    ("browser", "codearts-ticket"): codearts,
+    ("browser", "codearts-ticket"): codearts,    # 旧 ticket 流程（保留回退）
+    ("browser", "codearts-vscode"): codearts_vscode,
     ("browser", "cline-device"): cline,
     ("qr", "loomy-wechat"): loomy,
     ("browser", "qoder-device"): qoder,

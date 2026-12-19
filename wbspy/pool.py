@@ -68,6 +68,9 @@ def _can_refresh(doc) -> bool:
     if doc.refresh_token:
         return True
     if doc.channel_id == "codearts":
+        # VSCode 通道：refresh_token + DPoP 续期（无浏览器）
+        if ((doc.raw or {}).get("codeartsVSCode") or {}).get("refresh_token"):
+            return True
         cred = (doc.raw or {}).get("codeartsCredential") or {}
         return bool(cred.get("ticket_id") and cred.get("ticket_secret"))
     return False

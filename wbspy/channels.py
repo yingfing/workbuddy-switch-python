@@ -76,8 +76,8 @@ CHANNELS: dict[str, Channel] = {c.id: c for c in (
             login_kind="raccoon-qr", welfare=("oneoff",)),
     # --- 其余 browser 渠道（打开厂商登录页，完成后按各自协议接 token）---
     Channel("codearts", "CodeArts", "华为云", "browser",
-            origin="https://www.huaweicloud.com", login_kind="codearts-ticket",
-            note="免费体验套餐自动续期不收费；每日活动福利签到（默认 snap IDE 通道纯 HTTP，无浏览器环境自动降级 CDP）",
+            origin="https://www.huaweicloud.com", login_kind="codearts-vscode",
+            note="免费体验套餐自动续期不收费；每日活动福利签到（snap IDE 通道纯 HTTP）；凭据 24h 自动续期，浏览器只在首次授权出现",
             credits_claim=True, welfare=("daily",),
             capabilities=("refresh", "checkin")),
     Channel("lobsterai", "LobsterAI", "有道", "browser",

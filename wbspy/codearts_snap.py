@@ -174,6 +174,10 @@ def refresh_ticket(doc) -> dict:
 
     依赖登录时落库的 codeartsCredential.ticket_id/secret；返回 auth 字段
     （对齐 pool._do_refresh 契约）并顺带回写 codeartsCredential。
+
+    注意：VSCode 通道登录（codearts-vscode flow）落库的是
+    codeartsVSCode.refresh_token，续期走 codearts_vscode.full_refresh，
+    由 CodeArtsClient.refresh 自动选择。
     """
     from .document import parse_auth
     cred = dict((getattr(doc, "raw", {}) or {}).get("codeartsCredential") or {})
@@ -218,6 +222,10 @@ class CodeArtsClient:
         self.http = requests.Session()
 
     def refresh(self) -> dict:
+        # VSCode 通道（refresh_token+DPoP，无浏览器）优先；旧 ticket 重取降级
+        if ((self.doc.raw or {}).get("codeartsVSCode") or {}).get("refresh_token"):
+            from .codearts_vscode import full_refresh
+            return full_refresh(self.doc)
         return refresh_ticket(self.doc)
 
     def chat(self, payload: dict) -> requests.Response:
