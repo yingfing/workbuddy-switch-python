@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import secrets
 import time
 import uuid
@@ -15,19 +16,42 @@ from .core import Ticket, qr_svg
 _CREDENTIAL_ENDPOINT = "https://snap-access.cn-north-4.myhuaweicloud.com"
 
 
+def _callback_base(ticket: "Ticket | None" = None) -> str:
+    """回调基地址：显式环境变量 > 登录请求推导（跟随面板部署）> 空。
+
+    空 = 无法确定面板对外地址（CLI 等），此时退回官方占位符 127.0.0.1:0——
+    跳转虽然落空，凭据仍可从 snap-manager 轮询端点取回（历史路径，未实测）。
+    """
+    import os
+    return (os.environ.get("WBSPY_PUBLIC_ORIGIN")
+            or (ticket.origin_hint if ticket is not None else "")
+            or "").rstrip("/")
+
+
 def start(channel, ticket: Ticket) -> None:
     # 本地 ticketId + secret，浏览器完成华为云登录后，凭据可从
     # snap-manager 轮询端点取回，无需本地回调服务器。
+    #
+    # 回调地址必须是**真实可达**的面板 /authorize 端点（state 参数用于
+    # deliver_callback 匹配票据）——官方插件占位符 127.0.0.1:0 对浏览器
+    # 是死路，登录完成的跳转会失败，导致 ticket 链路断裂（用户实测反馈）。
+    #
+    # URL 格式对齐官方 snap_jetbrains 插件实测：
+    # /doer/login?ticket_id=…&theme=light&version=2&locale=zh-cn&…&fingerprint=base64(完整 URL)
     ticket_no = uuid.uuid4()
     secret = secrets.token_hex(32)
-    callback = "http://127.0.0.1:0/authentication"
-    redirect_url = ("https://devcloud.cn-north-4.huaweicloud.com/doer/redirect"
-                    "?IdeaType=jetbrains"
-                    f"&auth_callback_url={quote_plus(callback)}"
-                    "&plugin-name=snap_jetbrains&plugin-version=26.3.3"
-                    f"&ticket_id={quote_plus(str(ticket_no))}")
-    url = ("https://auth.huaweicloud.com/authui/login.html?service="
-           + quote_plus(redirect_url))
+    base = _callback_base(ticket)
+    callback = (f"{base}/authorize?state={ticket_no}" if base
+                else "http://127.0.0.1:0/authentication")
+    login_url = (
+        "https://devcloud.cn-north-4.huaweicloud.com/doer/login"
+        f"?ticket_id={quote_plus(str(ticket_no))}"
+        "&theme=light&version=2&locale=zh-cn"
+        "&plugin-name=snap_jetbrains&plugin-version=26.3.3"
+        f"&auth_callback_url={quote_plus(callback)}"
+        "&IdeaType=jetbrains")
+    fingerprint = base64.b64encode(login_url.encode()).decode()
+    url = f"{login_url}&fingerprint={quote_plus(fingerprint)}"
     ticket.kind = "browser"
     ticket.platform = "codearts"
     ticket.origin = _CREDENTIAL_ENDPOINT
@@ -89,4 +113,8 @@ def poll(ticket: Ticket) -> "Document | None":
         "ticket_id": ticket.state,
         "ticket_secret": ticket.code,
     }
+    if getattr(ticket, "callback", None):
+        # 华为云登录完成的跳转参数原样留痕——回调链路参数名未逆向，
+        # 留着对照官方插件行为（不影响凭据获取主路径）
+        doc.raw["codeartsCallback"] = dict(ticket.callback)
     return doc
