@@ -1,7 +1,7 @@
 """codearts snap 通道离线测试：签名确定性 + 签到四步 + ticket 续期。"""
 import sys, unittest, hashlib, hmac as _hmac
 from unittest.mock import patch, MagicMock
-sys.path.insert(0, "/workspace/workbuddy-switch-python")
+# 仓库根目录（相对本文件），不要指向别的检出
 
 from wbspy.codearts_snap import (snap_signed_headers, snap_call, checkin_snap,
                                  refresh_ticket, CodeArtsClient)
@@ -35,13 +35,14 @@ class TestSigning(unittest.TestCase):
             def now(tz): return _real_dt(2026, 12, 6, 8, 0, 0, tzinfo=tz)
         with patch.object(m, "datetime", FakeDT):
             a = snap_signed_headers(CRED, "POST", "https://x.example/v1/ops/claim",
-                                    b'{"a":1}')["Authorization"]
+                                    b'{"a":1}', traceid="fixed")["Authorization"]
             b = snap_signed_headers(CRED, "POST", "https://x.example/v1/ops/claim",
-                                    b'{"a":1}')["Authorization"]
+                                    b'{"a":1}', traceid="fixed")["Authorization"]
         self.assertEqual(a, b)
         # 手工复核 HMAC
         import hashlib, hmac
-        canonical = ('POST\n/v1/ops/claim\n\nhost:x.example\n'
+        canonical = ('POST\n/v1/ops/claim/\n\nhost:x.example\n'
+                     # 官方签名器 canonical URI 强制补尾斜杠
                      'x-sdk-date:20261206T080000Z\nx-security-token:st-abc\n\n'
                      'host;x-sdk-date;x-security-token\n'
                      + hashlib.sha256(b'{"a":1}').hexdigest())

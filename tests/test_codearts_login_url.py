@@ -4,7 +4,7 @@ import sys
 import unittest
 from unittest.mock import MagicMock, patch
 from urllib.parse import urlparse, parse_qs, unquote
-sys.path.insert(0, "/workspace/workbuddy-switch-python")
+# 仓库根目录由 pytest/包解析，勿指向其它检出
 
 from wbspy.login_flows.codearts import start
 

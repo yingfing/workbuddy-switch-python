@@ -2,6 +2,19 @@
 
 全部 notable 变更按版本倒序记录。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。
 
+## [0.2.86] — 2026-12-20
+
+### Fixed
+- **codearts 签名修复（真机验证）**：官方 SDK 签名器 canonical URI 强制补尾斜杠，
+  缺尾斜杠导致服务端 `APIG.0301 verify ak sk signature fail`——补齐后 AK/SK 通道全通
+- welfare 请求补官方必带头 `Agent-Type: PromptCenter`、`X-Language`、`x-snap-traceid`
+- 凭据轮询对齐官方形态：`GET /snap-manager/v1/login/ticket?ticket_id=` 无 secret
+  优先（VSCode 插件 fetchAccountInfoByTicketId 逆向证实），secret 兼容回退
+
+### Added
+- 面板 `/oauth/callback` 路由：华为云 OAuth secret 回调自动接收并 307 回
+  portal/login 完成绑定，登录 poll 全自动拉凭据入库（浏览器授权一次，之后纯 HTTP）
+- codearts-vscode flow 支持 legacy secret 路径（portal 自造 ticket_id 的凭据拉取）
 ## [0.2.85] — 2026-12-19
 
 ### 新增

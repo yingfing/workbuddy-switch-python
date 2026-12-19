@@ -145,6 +145,26 @@ class LoginSessionManager:
             ticket.callback = dict(params)
         return "授权信息已接收，正在换取凭据；请返回应用查看结果。"
 
+    def deliver_oauth_callback(self, secret: str, redirect: str) -> "Ticket | None":
+        """华为云 OAuth 链路的 secret 回调（/oauth/callback）。
+
+        portal/authorize 登录完成后把浏览器重定向到
+        ``{面板}/oauth/callback?secret=…&redirect={portal/login?ticket_id=…}``，
+        其中 ticket_id 是 portal 自造的（与面板票据 state 无关），故按
+        「最近发起的 codearts 浏览器票据」匹配。返回命中的票据（webui 负责
+        307 到 redirect 让 portal/login 完成 binding，poll 即可拉到凭据）。
+        """
+        with self._lock:
+            ticket = next((t for t in reversed(list(self._tickets.values()))
+                           if t.channel_id == "codearts"
+                           and t.kind == "browser"
+                           and t.document is None
+                           and time.time() <= t.expires_at), None)
+            if ticket is not None:
+                ticket.callback = {"secret": secret, "redirect": redirect}
+                ticket.code = secret
+        return ticket
+
     def sweep(self) -> None:
         now = time.time()
         with self._lock:

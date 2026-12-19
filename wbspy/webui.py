@@ -322,6 +322,22 @@ def create_web_app(pool: AccountPool, api_key: str = "", port: int | None = None
             _log(f"登录失败（{ticket}）：{result.get('error', '?')}")
         return _ok(result)
 
+    @app.get("/oauth/callback")
+    def oauth_callback(request: Request):
+        """华为云 OAuth secret 回调：记录 secret 并 307 回 portal/login 完成
+        绑定，随后 /api/login/poll 自动从 snap-manager 拉到凭据。"""
+        from fastapi.responses import RedirectResponse
+        params = dict(request.query_params)
+        secret = str(params.get("secret") or "")
+        redirect = str(params.get("redirect") or "")
+        if not (secret and redirect):
+            return PlainTextResponse("missing secret/redirect", status_code=400)
+        ticket = sessions.deliver_oauth_callback(secret, redirect)
+        _log(f"OAuth secret 回调收到（ticket: {'命中' if ticket else '未命中'}）")
+        if ticket is None:
+            return PlainTextResponse("无等待中的 CodeArts 登录会话", status_code=404)
+        return RedirectResponse(redirect, status_code=307)
+
     @app.get("/authorize")
     def authorize_callback(request: Request):
         """TRAE / LobsterAI 授权回调：把查询参数投递给等待中的登录票据。"""

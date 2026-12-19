@@ -14,6 +14,7 @@ import hashlib
 import hmac
 import json
 import re
+import uuid
 import time
 from datetime import datetime, timezone
 from urllib.parse import urlparse
@@ -52,7 +53,8 @@ def _escape(path: str) -> str:
 
 
 def snap_signed_headers(cred: dict, method: str, url: str,
-                        body: bytes | str = b"") -> dict:
+                        body: bytes | str = b"",
+                        traceid: str | None = None) -> dict:
     """华为云 SDK-HMAC-SHA256 签名头。body 参与哈希（POST 必须一致）。"""
     if isinstance(body, str):
         body = body.encode()
@@ -60,6 +62,10 @@ def snap_signed_headers(cred: dict, method: str, url: str,
     host = parsed.netloc
     now = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     path = _escape(parsed.path or "/")
+    # 官方 SDK 签名器 getCanonicalURI 会对 path 补尾斜杠（r.endsWith("/")||(r+="/")），
+    # 缺尾斜杠时服务端验签必然失败（APIG.0301 verify ak sk signature fail）
+    if not path.endswith("/"):
+        path += "/"
     signed = {"host": host, "x-sdk-date": now}
     if cred.get("security_token"):      # 临时凭据必须参与签名（在 canonical 之前）
         signed["x-security-token"] = str(cred["security_token"])
@@ -80,6 +86,10 @@ def snap_signed_headers(cred: dict, method: str, url: str,
                           f" SignedHeaders={signed_names}, Signature={sig}"),
         "Content-Type": "application/json",
         "User-Agent": UA,
+        # 官方插件 getWelfareDelivery 固定携带（缺 Agent-Type 服务端 400）
+        "Agent-Type": "PromptCenter",
+        "X-Language": "zh-cn",
+        "x-snap-traceid": traceid or uuid.uuid4().hex[:24],
     }
     st = cred.get("security_token")
     if st:

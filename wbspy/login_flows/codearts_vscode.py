@@ -12,6 +12,58 @@ from ..document import parse_auth
 from .core import Ticket, qr_svg
 
 
+def _legacy_secret_doc(ticket: "Ticket") -> "Document | None":
+    """官方 legacy secret 路径：portal 绑定后凭据可从 snap-manager
+    ticket 端点取回（ticket_id 取自 redirect 参数，与面板 state 无关）。"""
+    import calendar
+    import json as _json
+    import time as _time
+    from urllib.parse import urlparse, parse_qs
+    from .codearts_snap import SNAP as _SNAP
+    redirect = (ticket.callback or {}).get("redirect") or ""
+    q = parse_qs(urlparse(redirect).query)
+    portal_tid = (q.get("ticket_id") or [""])[0]
+    secret = (ticket.callback or {}).get("secret") or ""
+    if not (portal_tid and secret):
+        return None
+    import requests as _rq
+    try:
+        resp = _rq.get(f"{_SNAP}/snap-manager/v1/login/ticket",
+                       params={"ticket_id": portal_tid, "secret": secret},
+                       headers={"Content-Type": "application/json;charset=UTF-8",
+                                "plugin-name": "vscode-codebot",
+                                "plugin-version": "26.9.101"}, timeout=15)
+        data = resp.json() if resp.ok else {}
+    except (_rq.RequestException, ValueError):
+        return None
+    cred = (data or {}).get("credential") or {}
+    st = cred.get("securitytoken") or cred.get("securityToken") or ""
+    if not (cred.get("access") and st):
+        return None
+    exp_raw = str(cred.get("expires_at") or "")
+    try:
+        exp_ms = calendar.timegm(_time.strptime(exp_raw[:19],
+                                                "%Y-%m-%dT%H:%M:%S")) * 1000
+    except (ValueError, OverflowError, OSError):
+        exp_ms = None
+    doc = parse_auth({
+        "account": {"uid": str(cred.get("user_id") or cred.get("domain_id")
+                               or "codearts-user"),
+                    "nickname": cred.get("user_name") or "CodeArts 账号"},
+        "auth": {"accessToken": st, "domain": "codearts.huaweicloud.com",
+                 "expiresAt": exp_ms},
+    })
+    doc.raw.setdefault("channel", "codearts")
+    doc.raw["codeartsCredential"] = {
+        "access_key_id": cred["access"], "secret_access_key": cred.get("secret", ""),
+        "security_token": st, "expires_at": exp_raw,
+        "domain_id": cred.get("domain_id", ""), "user_id": cred.get("user_id", ""),
+        "user_name": cred.get("user_name", ""),
+        "ticket_id": portal_tid, "ticket_secret": secret,
+    }
+    return doc
+
+
 def _callback_base(ticket: "Ticket | None" = None) -> str:
     import os
     return (os.environ.get("WBSPY_PUBLIC_ORIGIN")
@@ -42,7 +94,10 @@ def start(channel, ticket: Ticket) -> None:
 
 
 def poll(ticket: Ticket) -> "Document | None":
-    code = (ticket.callback or {}).get("code") or ""
+    cb = ticket.callback or {}
+    code = cb.get("code") or ""
+    if not code and cb.get("secret"):
+        return _legacy_secret_doc(ticket)
     if not code:
         return None
     base = _callback_base(ticket)
