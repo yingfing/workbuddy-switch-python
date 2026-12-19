@@ -56,3 +56,15 @@
 - [ ] 实测 `/v1/oauth2/tokens` 是否吃无 nonce DPoP proof（Python 手签）
 - [ ] 验证 STS token 能否调 snap-manager 接口（替代四步签到）
 - [ ] wbspy 增加 codearts_vscode 登录流（本地回调 server + DPoP）
+
+## 实测验证（2026-12-19，v0.2.85）
+
+- `POST https://sts.cn-north-4.myhuaweicloud.com/v1/oauth2/tokens` 真机可达；
+  纯 Python DPoP proof（P-256 ES256）被服务端接受：带 proof 请求假 code 返回
+  `STS5.1805 invalid authorization code`（proof 校验已通过、进入 code 校验）；
+  无效 proof 返回 `STS5.1804 invalid DPoP proof`。
+- `POST https://iam.myhuaweicloud.com/v3.0/OS-CREDENTIAL/securitytokens` 可达
+  （假 subject token 返回 400 token error，形态符合预期）。
+- 全链离线实现已落地：`wbspy/codearts_vscode.py`（PKCE/DPoP/兑换/续期）+
+  `wbspy/login_flows/codearts_vscode.py`（两段式登录）+ 16 个离线用例。
+- 待真账号完成首次授权后验证 refresh_token 长期循环（是否轮换、有效期）。
