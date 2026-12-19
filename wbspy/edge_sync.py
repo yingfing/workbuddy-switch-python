@@ -414,7 +414,7 @@ def make_default_handlers(pool, log: Callable[[str], None] = print,
             if HISTORY_PATH.exists():
                 return json.loads(
                     HISTORY_PATH.read_text(encoding="utf-8"))
-        except (json.JSONDecodeError, OSError):
+        except (json.JSONDecodeError, OSError, UnicodeDecodeError):
             pass
         return []
 
@@ -623,7 +623,7 @@ class MobileGateway:
                     self._device = data
                 return str(data.get("device_name")
                            or socket.gethostname() or "wbspy")
-            except (json.JSONDecodeError, OSError):
+            except (json.JSONDecodeError, OSError, UnicodeDecodeError):
                 pass
         name = socket.gethostname() or "wbspy"
         with self._lock:
@@ -648,7 +648,7 @@ class MobileGateway:
                 try:
                     legacy = str(json.loads(
                         state_file.read_text(encoding="utf-8")).get("device_id") or "")
-                except (json.JSONDecodeError, OSError):
+                except (json.JSONDecodeError, OSError, UnicodeDecodeError):
                     legacy = ""
             if legacy and not devices:
                 devices[uid] = legacy

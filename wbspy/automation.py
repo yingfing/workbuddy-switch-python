@@ -218,7 +218,7 @@ def _append_history(results: dict[str, dict], lines: list[str],
         if HISTORY_PATH.exists():
             try:
                 hist = json.loads(HISTORY_PATH.read_text(encoding="utf-8"))
-            except (json.JSONDecodeError, OSError):
+            except (json.JSONDecodeError, OSError, UnicodeDecodeError):
                 hist = []
         hist.insert(0, entry)
         HISTORY_PATH.parent.mkdir(parents=True, exist_ok=True)
