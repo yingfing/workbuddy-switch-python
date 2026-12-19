@@ -394,8 +394,35 @@ class AccountPool:
         if session and self.session_map.get(session, (None,))[0] == k:
             self.session_map.pop(session, None)
 
+    def _credits_floor(self) -> float:
+        """积分停用阈值（config gateway.credits_floor，默认 0）。
+
+        硬闸门语义：缓存积分 ≤ floor 的账号任何策略都不再选（和降级阈值
+        priority_threshold 不同——那个只在 priority 策略下换号，不断供）。
+        """
+        try:
+            from .store import load_config
+            v = (load_config().get("gateway") or {}).get("credits_floor")
+        except Exception:
+            return 0.0
+        return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else 0.0
+
+    @staticmethod
+    def set_credits_floor(value) -> float:
+        from .store import load_config, save_config
+        try:
+            v = float(value)
+        except (TypeError, ValueError):
+            raise ValueError("停用阈值须为数字")
+        if v < 0:
+            raise ValueError("停用阈值不能为负")
+        cfg = load_config()
+        cfg.setdefault("gateway", {})["credits_floor"] = v
+        save_config(cfg)
+        return v
+
     def _credits_exhausted(self, doc) -> bool:
-        """硬闸门：缓存积分 ≤0 视为耗尽，任何策略都不再选它（防烧穿）。
+        """硬闸门：缓存积分 ≤ 停用阈值（默认 0）视为耗尽，任何策略都不选。
 
         数据源两个：网页「查询余额」的缓存；上游报 upstream_quota 错误时
         由 apply_error 直接写 0（不等用户手动查余额）。
@@ -405,7 +432,7 @@ class AccountPool:
         rec = self._credits_cache().get(doc.uid)
         total = rec.get("total") if isinstance(rec, dict) else None
         return isinstance(total, (int, float)) and not isinstance(total, bool) \
-            and total <= 0
+            and total <= max(self._credits_floor(), 0.0)
 
     def pick(self, model: str, exclude: set | None = None,
              session: str | None = None, lane: str | None = "workbuddy") -> Document | None:
