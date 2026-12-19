@@ -24,6 +24,8 @@ import requests
 
 def _cmd_login(args) -> int:
     doc = login(args.channel, method=args.method, open_browser=not args.no_browser)
+    from .store import clear_tombstone
+    clear_tombstone(doc.uid, doc.domain)   # 重新登录 = 合法写盘，解除删除墓碑
     save_account(doc)
     print(f"✓ 已入库：{doc.label()}")
     return 0

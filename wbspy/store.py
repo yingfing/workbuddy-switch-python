@@ -86,9 +86,26 @@ def safe_name(name: str) -> str:
 
 # -- 账号库 ------------------------------------------------------------------
 
+# 删除墓碑：(uid, domain) → 埋下时刻。防「删完还在」：后台续期 worker
+# 持有被删账号的内存副本，续期成功后会 save_account 把文件写回（复活）。
+# 墓碑窗口内拒绝同名写盘；窗口过后显式重新登录仍可正常落库。
+_TOMBSTONES: dict[tuple[str, str], float] = {}
+_TOMBSTONE_TTL_S = 120.0
+
+
+def _prune_tombstones() -> None:
+    now = time.time()
+    for k in [k for k, t in _TOMBSTONES.items() if now - t > _TOMBSTONE_TTL_S]:
+        _TOMBSTONES.pop(k, None)
+
 
 def save_account(doc: Document) -> Path:
     ensure_dirs()
+    _prune_tombstones()
+    if any(k[0] == doc.uid for k in _TOMBSTONES):   # 按 uid 匹配：内存 doc 的
+                                                    # domain 可能与落库时不一致
+        raise RuntimeError(
+            f"账号 {doc.uid} 刚被删除（墓碑窗口内），拒绝写回以防止复活")
     path = ACCOUNTS_DIR / f"{account_key(doc)}.json"
     payload = {"saved_at": int(time.time() * 1000), "document": doc.raw}
     _atomic_write(path, json.dumps(payload, ensure_ascii=False, indent=2))
@@ -113,13 +130,23 @@ def load_accounts() -> list[Document]:
     return out
 
 
+def clear_tombstone(uid: str, domain: str = "") -> None:
+    """显式解除墓碑（重新登录等合法写盘场景调用）。domain 空则解全部同 uid。"""
+    for k in [k for k in _TOMBSTONES if k[0] == uid
+              and (not domain or k[1] == domain)]:
+        _TOMBSTONES.pop(k, None)
+
+
 def remove_account(uid: str, domain: str = "") -> bool:
     """按 uid（可选再按 domain 精确到单个账号）删除账号文件。
 
     兼容老接口：调用方只传 uid 时，删除所有 uid 匹配的账号
     （跨渠道 uid 撞车场景下建议前端带上 domain 精确删除）。
+    同时埋墓碑（120s）：后台续期 worker 若在删除后用内存里的旧 doc
+    续期成功，save_account 会被拒绝——否则账号会被「复活」。
     """
     ensure_dirs()
+    _prune_tombstones()
     removed = False
     for path in sorted(ACCOUNTS_DIR.glob("*.json")):
         doc = _read_account_file(path)
@@ -128,6 +155,7 @@ def remove_account(uid: str, domain: str = "") -> bool:
         if domain and doc.domain != domain:
             continue
         path.unlink()
+        _TOMBSTONES[(uid, doc.domain)] = time.time()
         removed = True
     return removed
 

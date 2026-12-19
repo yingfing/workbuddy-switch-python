@@ -5,6 +5,7 @@ import time
 import sys
 import unittest
 from pathlib import Path
+import tempfile
 from unittest.mock import MagicMock, Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -6877,6 +6878,68 @@ class TestDashBurnRate(unittest.TestCase):
     def test_burn_none_without_credits_or_traffic(self):
         self.assertIsNone(self._client(credits=None, requests_1h=10))
         self.assertIsNone(self._client(credits=100.0, requests_1h=0))
+
+
+if __name__ == "__main__":
+    unittest.main()
+
+
+class TestAccountDeleteTombstone(unittest.TestCase):
+    """「删完还在」修复：删除后墓碑窗口内的写盘被拒绝（防后台续期复活）。"""
+
+    def setUp(self):
+        from wbspy import store
+        store._TOMBSTONES.clear()          # 模块级墓碑表跨测试要清
+
+    def _mkdoc(self, uid="u-del"):
+        import tempfile
+        from pathlib import Path
+        from wbspy.document import Document
+        return Document(raw={"channel": "workbuddy",
+                             "account": {"uid": uid, "nickname": "删我"},
+                             "auth": {"accessToken": "t",
+                                      "expiresAt": 9999999999999,
+                                      "domain": "www.workbuddy.cn"}},
+                        uid=uid, token="t", domain="www.workbuddy.cn")
+
+    def test_delete_then_save_raises(self):
+        from wbspy import store
+        from wbspy.document import Document
+        doc = self._mkdoc()
+        tmp = Path(tempfile.mkdtemp(prefix="wbspy-test-"))
+        with patch.object(store, "ACCOUNTS_DIR", tmp), \
+             patch.object(store, "CONFIG_PATH", tmp/"c.json"):
+            store.save_account(doc)
+            self.assertTrue(store.remove_account(doc.uid))
+            self.assertEqual(store.load_accounts(), [])
+            # 后台 worker 拿内存旧 doc 续期后写回 → 必须被墓碑拒绝
+            with self.assertRaises(RuntimeError):
+                store.save_account(doc)
+            self.assertEqual(store.load_accounts(), [])   # 仍不在
+
+    def test_clear_tombstone_allows_relogin(self):
+        from wbspy import store
+        from wbspy.document import Document
+        doc = self._mkdoc("u-re")
+        tmp = Path(tempfile.mkdtemp(prefix="wbspy-test-"))
+        with patch.object(store, "ACCOUNTS_DIR", tmp), \
+             patch.object(store, "CONFIG_PATH", tmp/"c.json"):
+            store.save_account(doc)
+            store.remove_account(doc.uid)
+            store.clear_tombstone(doc.uid)                # 重新登录解除
+            store.save_account(doc)                       # 不再抛
+            self.assertEqual([d.uid for d in store.load_accounts()], ["u-re"])
+
+    def test_other_accounts_unaffected(self):
+        from wbspy import store
+        tmp = Path(tempfile.mkdtemp(prefix="wbspy-test-"))
+        a, b = self._mkdoc("u-a"), self._mkdoc("u-b")
+        with patch.object(store, "ACCOUNTS_DIR", tmp), \
+             patch.object(store, "CONFIG_PATH", tmp/"c.json"):
+            store.save_account(a); store.save_account(b)
+            store.remove_account("u-a")
+            store.save_account(b)                        # 墓碑只挡被删的 uid
+            self.assertEqual(sorted(d.uid for d in store.load_accounts()), ["u-b"])
 
 
 if __name__ == "__main__":
