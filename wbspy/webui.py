@@ -941,6 +941,12 @@ def create_web_app(pool: AccountPool, api_key: str = "", port: int | None = None
                  + (f"（{'已连接' if mobile_st.get('connected') else '未连接'}）"
                     if mobile_enabled else "")
                  + f" · 网关端口 {getattr(app.state, 'web_port', '?')}")
+        _ftp_srv = getattr(app.state, "ftp_server", None)
+        if _ftp_srv:
+            _ftp_port = _ftp_srv.server_address[1]
+            L.append(f"FTP 桥接 开（端口 {_ftp_port}，只读：ftp://<本机IP>:{_ftp_port}）")
+        else:
+            L.append("FTP 桥接 关（WBSPY_FTP_PORT=0）")
         L.append("")
         L.append("── 模型目录 ──")
         # 只读池内已加载缓存，不主动打上游（诊断零副作用、无网络依赖）

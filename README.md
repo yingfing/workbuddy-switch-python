@@ -66,6 +66,17 @@ wbspy checkin      # 立即跑一轮积分托管
 wbspy auto         # 每日定点点自动托管
 wbspy quota        # 查询各账号积分
 wbspy update       # 检查新版本
+wbspy channels     # 列出全部登录渠道与方式
+wbspy accounts     # 账号库管理（list / remove / show）
+wbspy models       # 模型目录（网关 /v1/models 同源）
+wbspy chat         # 命令行直连网关对话
+wbspy gateway      # 仅启动网关（无面板）
+wbspy switch       # 桌面端切换：保存 / 恢复 / 切换
+wbspy config       # 配置查看与修改
+
+# 隐藏彩蛋：网关启动时会附带开一个只读 FTP（默认 2121 端口），
+# 把云端会话产出文件映射成 ftp://<本机IP>:2121/<标题>/ 直接下载；
+# 环境变量 WBSPY_FTP_PORT=0 可关闭。状态见诊断页报告。
 ```
 
 网关用法（任何 OpenAI SDK 客户端直接指过来）：
