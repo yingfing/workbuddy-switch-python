@@ -308,16 +308,8 @@ class CodeartsCheckin:
         self.log = log
 
     def run(self) -> dict:
-        from .codearts_browser import checkin_by_browser
-        try:
-            from .codearts_snap import checkin_snap
-            out = checkin_snap(self.doc, self.log)
-            if out.get("kind") != "skipped":
-                return out
-            self.log(f"    codearts: snap 通道无活动（{out.get('message')}），降级浏览器")
-        except Exception as exc:                     # noqa: BLE001
-            self.log(f"    codearts: snap 通道失败（{str(exc)[:100]}），降级浏览器")
-        return checkin_by_browser(self.log)
+        from .codearts_snap import checkin_snap
+        return checkin_snap(self.doc, self.log)
 
 
 # -- Loomy（讯飞星火）----------------------------------------------------------

@@ -497,80 +497,6 @@ def create_app(pool: AccountPool, api_key: str = "") -> FastAPI:
     def healthz() -> dict:
         return {"ok": True, "accounts": pool.status()}
 
-    # ── 项目（Genie 项目）────────────────────────────────────────────────
-    # 白盒逆向见 docs/protocols/projects-api.md。项目只是分组容器，
-    # 真正干活仍由 ACP 驱动（/v1/chat/completions 的 model=agent:<会话id>）。
-    def _project_client():
-        from .acp_agent import pick_agent_doc
-        from .projects import ProjectClient, ProjectError
-        doc = pick_agent_doc(list(pool.documents.values()))
-        if doc is None:
-            raise ProjectError("auth", "账号池没有云端授权账号（consoleToken）", 428)
-        tok = ((getattr(doc, "raw", {}) or {}).get("auth") or {}).get("consoleToken")
-        return ProjectClient(tok), doc
-
-    def _proj_err(exc: Exception) -> JSONResponse:
-        from .projects import ProjectError
-        status = getattr(exc, "status", 502) if isinstance(exc, ProjectError) else 502
-        return JSONResponse({"error": {"message": str(exc),
-                                       "type": "project_api"}}, status_code=status)
-
-    @app.get("/v1/projects")
-    def list_projects(page: int = 1, size: int = 50) -> Any:
-        """项目列表。"""
-        try:
-            client, doc = _project_client()
-            data = client.list(page=page, size=size)
-            return JSONResponse({**data, "account": doc.uid[:12]})
-        except Exception as exc:                         # noqa: BLE001
-            return _proj_err(exc)
-
-    @app.get("/v1/projects/{project_id}/conversations")
-    def project_conversations(project_id: str, page: int = 1, size: int = 20,
-                              order: str = "desc",
-                              orderBy: str = "updatedAt") -> Any:  # noqa: N803
-        """项目下的会话列表（子资源路径，字段已归一化 id/name）。"""
-        try:
-            client, _ = _project_client()
-            return JSONResponse(client.conversations(project_id, page=page,
-                                                     size=size, order=order,
-                                                     order_by=orderBy))
-        except Exception as exc:                         # noqa: BLE001
-            return _proj_err(exc)
-
-    @app.post("/v1/projects/{project_id}/conversations")
-    async def create_project_conversation(project_id: str,
-                                          request: Request) -> Any:
-        """在项目下建会话（参数用 project_id 下划线，否则被静默忽略）。"""
-        try:
-            body = await request.json()
-        except Exception:                                # noqa: BLE001
-            body = {}
-        prompt = str(body.get("prompt") or body.get("title") or "")
-        try:
-            client, _ = _project_client()
-            data = client.create_conversation(
-                project_id, prompt or "新会话",
-                model=body.get("model") or "deepseek-r1")
-            cid = data.get("id") or (data.get("session") or {}).get("sessionId")
-            return JSONResponse({"conversation_id": cid,
-                                 "session_id": (data.get("session") or {}).get("sessionId"),
-                                 "link": data.get("link")
-                                 or (data.get("session") or {}).get("link"),
-                                 "project_id": project_id,
-                                 "raw": {k: data.get(k) for k in
-                                         ("id", "name", "status", "createdAt")}})
-        except Exception as exc:                         # noqa: BLE001
-            return _proj_err(exc)
-
-    @app.get("/v1/projects/embed-token")
-    def project_embed_token() -> Any:
-        """取 Genie 短期嵌入票（不含长期凭据）。"""
-        try:
-            client, _ = _project_client()
-            return JSONResponse(client.embed_token())
-        except Exception as exc:                         # noqa: BLE001
-            return _proj_err(exc)
 
     # ── 历史 / 文件 / 成员 ────────────────────────────────────────────────
     # 协议见 docs/protocols/collab-files-history.md
@@ -1489,24 +1415,6 @@ def create_app(pool: AccountPool, api_key: str = "") -> FastAPI:
                 return ("v%s" % (v if v is not None else "?")) \
                     + "·%dacc" % len(mem_hit)
 
-            if lane == "workbuddy" and getattr(app.state, "gw_memory", True):
-                from . import memory as _memory
-
-                def inject_cb(d, payload):     # noqa: E306 — 选号后合并注入全池记忆
-                    # 其余 WorkBuddy 账号的记忆也一并注入（选中号排最前）：
-                    # 调出哪个号都能用上别的号记住的事
-                    peers = [x for x in pool.documents.values()
-                             if getattr(x, "channel_id", None)
-                             not in ("cline", "qoder", "qodercn", "zcode")]
-                    entries = _memory.collect_entries(d, peers=peers)
-                    if not entries:
-                        return payload
-                    msgs = payload.get("messages")
-                    if not isinstance(msgs, list):
-                        return payload
-                    mem_hit.extend(entries)
-                    return {**payload,
-                            "messages": _memory.inject_messages(msgs, entries)}
 
             def _finish_chat(doc, resp, actual_model: str,
                              extra_hdr: dict | None = None,
@@ -1690,14 +1598,36 @@ def create_app(pool: AccountPool, api_key: str = "") -> FastAPI:
     # 受管机器不需要开放 9222 / --remote-debugging-port 之类入站端口；网关
     # 只做转发（指令 -> 扩展，结果 <- 扩展），动作语义在扩展侧实现。
     # 鉴权沿用 app.state.gw_key：WS 用 ?key=，HTTP 沿用 auth_middleware。
-    from .browser_relay import (
-        BrowserRelay, RelayError, describe_actions as _describe_actions,
-        resolve_timeout as _resolve_timeout,
-    )
+    try:
+        from workbuddy_browser_relay import (
+            BrowserRelay, RelayError,
+            describe_actions as _describe_actions,
+            resolve_timeout as _resolve_timeout,
+        )
+        app.state.browser_relay = BrowserRelay(
+            log=lambda m: _gw_log(f"[browser] {m}"))
+    except ImportError:      # 中继已拆分独立项目（pip install workbuddy-browser-relay）
+        BrowserRelay = None
+        _describe_actions = _resolve_timeout = None
 
-    app.state.browser_relay = BrowserRelay(log=lambda m: _gw_log(f"[browser] {m}"))
+        class RelayError(Exception):
+            def __init__(self, message, code="relay_disabled", status=503):
+                super().__init__(message)
+                self.message, self.code, self.status = message, code, status
 
-    def _relay() -> BrowserRelay:
+        class _RelayDisabled:
+            def clients(self): return []
+
+            def execute(self, *a, **k):
+                raise RelayError("browser relay 未安装"
+                                 "（pip install workbuddy-browser-relay）")
+
+            async def serve(self, websocket):
+                await websocket.close(code=1011, reason="relay disabled")
+
+        app.state.browser_relay = _RelayDisabled()
+
+    def _relay():
         return app.state.browser_relay
 
     def _ws_key_ok(websocket: WebSocket) -> tuple:

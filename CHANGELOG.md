@@ -4,6 +4,18 @@
 
 ## [0.2.87] — 2026-12-27
 
+### Removed
+- **瘦身清理**（功能盘点裁决）：
+  - 删 `codearts_browser.py` + CLI `codearts-login`——纯 HTTP 签到（snap 通道）已完全替代，
+    签到不再降级 CDP 浏览器（`cdp.py` 保留：edge_sync 手机网关依赖其 MiniWs）
+  - 删 `projects.py` 与 `/v1/projects*` 路由——Genie 项目接口风控风险高且无人用
+  - 删 `memory.py` 与记忆注入 lane——全池记忆注入易触发服务端风控，
+    `memory_inject` 开关保留但恒为关闭；ftp_bridge 项目目录随之下线（有兜底日志）
+  - `browser_relay.py` 拆分至独立项目
+    [yingfing/workbuddy-browser-relay](https://github.com/yingfing/workbuddy-browser-relay)，
+    网关检测到 `pip install workbuddy-browser-relay` 后自动恢复 `/v1/browser/*`，
+    未安装则端点返回 `relay_disabled`（协议不变，扩展无感）
+
 ### Added
 - **云端会话清理**：lite 面板「官方会话」页新增 🧹 清理按钮——扫描所有
   已云端授权账号的云端对话，删除生命周期已结束（closed/ended/archived/
