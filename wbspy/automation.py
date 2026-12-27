@@ -33,13 +33,16 @@ MAX_RETRY = 2
 
 
 def _retry(fn, label: str, log: Callable[[str], None], summary: dict,
-           tries: int = MAX_RETRY):
-    """单项动作重试；结果写进 summary。"""
+           tries: int = MAX_RETRY, doc: Document | None = None,
+           pool=None):
+    """单项动作重试；结果写进 summary。上游判死（授权失效）→ pool 硬标记。"""
     for attempt in range(1, tries + 1):
         try:
             return fn()
         except UpstreamError as exc:
             if exc.status == 401 or attempt == tries:
+                if exc.status == 401 and doc is not None and pool is not None:
+                    pool.mark_auth_expired(doc, source=f"签到 {label}")
                 summary[label] = f"失败：{exc.message}"
                 log(f"    {label}: 失败 - {exc.message}")
                 return None
@@ -52,11 +55,15 @@ def _retry(fn, label: str, log: Callable[[str], None], summary: dict,
             time.sleep(2 * attempt)
 
 
-def run_once(doc: Document, log: Callable[[str], None] = print) -> dict:
-    """对单个账号跑一轮全部积分动作。"""
+def run_once(doc: Document, log: Callable[[str], None] = print,
+             pool=None) -> dict:
+    """对单个账号跑一轮全部积分动作。pool 给定时，401 判死即时硬标记。"""
     summary: dict[str, str] = {}
     if "checkin" not in doc.capabilities or not doc.api_ready:
         summary["skip"] = f"渠道 {doc.channel_name} 未声明签到能力或无明文 token，跳过活动"
+        return summary
+    if pool is not None and pool.auth_expired_of(doc):
+        summary["skip"] = "登录授权已失效（已在面板标记），重新扫码授权后自动恢复"
         return summary
     if doc.channel_id != "buddy":
         # 非 WorkBuddy 渠道：各渠道专用签到客户端（benefits.py），本身幂等
@@ -65,6 +72,8 @@ def run_once(doc: Document, log: Callable[[str], None] = print) -> dict:
         try:
             summary.update(checkin_other(doc, log=log))
         except UpstreamError as exc:
+            if exc.status == 401 and pool is not None:
+                pool.mark_auth_expired(doc, source="签到")
             summary["checkin"] = f"失败：{exc.message}"
             log(f"    checkin: 失败 - {exc.message}")
         return summary
@@ -72,7 +81,8 @@ def run_once(doc: Document, log: Callable[[str], None] = print) -> dict:
     log(f"· {doc.label()}：")
 
     # 1. 猫猫领养（旅行前置）
-    result = _retry(lambda: client.buddy_ensure(), "buddy", log, summary)
+    result = _retry(lambda: client.buddy_ensure(), "buddy", log, summary,
+                    doc=doc, pool=pool)
     if result:
         summary["buddy"] = result
 
@@ -82,7 +92,7 @@ def run_once(doc: Document, log: Callable[[str], None] = print) -> dict:
             return "今日已签"
         r = client.checkin()
         return "已签" if r.get("already") else f"+{r.get('credit')} 积分"
-    result = _retry(_checkin, "checkin", log, summary)
+    result = _retry(_checkin, "checkin", log, summary, doc=doc, pool=pool)
     if result:
         summary["checkin"] = result
 
@@ -111,7 +121,7 @@ def run_once(doc: Document, log: Callable[[str], None] = print) -> dict:
         if done_n:
             msg += ", %d ready to claim" % done_n
         return msg
-    result = _retry(_tasks, "tasks", log, summary)
+    result = _retry(_tasks, "tasks", log, summary, doc=doc, pool=pool)
     if result:
         summary["tasks"] = result
 
@@ -122,7 +132,7 @@ def run_once(doc: Document, log: Callable[[str], None] = print) -> dict:
         tail = f"，连登 {info['days']} 天" + (
             f"，距下一档 {info['next_tier_remaining']} 天" if info.get("next_tier_remaining") else "")
         return f"兑换 {len(redeemed)} 档{tail}" if redeemed else f"无可兑换{tail}"
-    result = _retry(_streak, "streak", log, summary)
+    result = _retry(_streak, "streak", log, summary, doc=doc, pool=pool)
     if result:
         summary["streak"] = result
 
@@ -130,7 +140,7 @@ def run_once(doc: Document, log: Callable[[str], None] = print) -> dict:
     def _lottery():
         prizes = client.lottery_draw_all()
         return f"抽了 {len(prizes)} 次" if prizes else "无抽奖次数"
-    result = _retry(_lottery, "lottery", log, summary)
+    result = _retry(_lottery, "lottery", log, summary, doc=doc, pool=pool)
     if result:
         summary["lottery"] = result
 
@@ -153,7 +163,7 @@ def run_once(doc: Document, log: Callable[[str], None] = print) -> dict:
                 return summary.get("travel") or "已出发（古镇客栈）"
             return summary.get("travel") or "今日旅行名额已用完"
         return summary.get("travel") or f"状态：{state['state']}"
-    result = _retry(_travel, "travel", log, summary)
+    result = _retry(_travel, "travel", log, summary, doc=doc, pool=pool)
     if result:
         summary["travel"] = result
 
@@ -167,14 +177,15 @@ def run_once(doc: Document, log: Callable[[str], None] = print) -> dict:
             return "昨日断签但无补签卡"
         client.use_makeup_card(missed)
         return f"已补签 {missed}"
-    result = _retry(_makeup, "makeup", log, summary)
+    result = _retry(_makeup, "makeup", log, summary, doc=doc, pool=pool)
     if result:
         summary["makeup"] = result
 
     return summary
 
 
-def run_all(documents: list[Document], log: Callable[[str], None] = print) -> dict[str, dict]:
+def run_all(documents: list[Document], log: Callable[[str], None] = print,
+            pool=None) -> dict[str, dict]:
     out: dict[str, dict] = {}
     lines: list[str] = []
 
@@ -189,7 +200,7 @@ def run_all(documents: list[Document], log: Callable[[str], None] = print) -> di
         return out
 
     for doc in documents:
-        out[doc.uid] = run_once(doc, _log)
+        out[doc.uid] = run_once(doc, _log, pool=pool)
     _notify(out, _log)
     _append_history(out, lines, documents)
     return out
@@ -245,16 +256,15 @@ def _notify(result: dict, log: Callable[[str], None]) -> None:
 
 
 def loop(documents: list[Document], interval_hours: float = 6.0,
-         log: Callable[[str], None] = print) -> None:  # pragma: no cover
+         log: Callable[[str], None] = print, pool=None) -> None:  # pragma: no cover
     log(f"自动化已启动：每 {interval_hours:g} 小时一轮，Ctrl+C 退出。")
     while True:
         log(f"— {time.strftime('%Y-%m-%d %H:%M:%S')} 开始本轮 —")
         try:
-            run_all(documents, log)
+            run_all(documents, log, pool=pool)
         except Exception as exc:
             log(f"本轮异常：{exc}")
         time.sleep(interval_hours * 3600)
-
 
 def seconds_until(hour: int, minute: int = 0) -> float:
     now = _dt.datetime.now()
@@ -265,7 +275,7 @@ def seconds_until(hour: int, minute: int = 0) -> float:
 
 
 def schedule(documents: list[Document],
-             log: Callable[[str], None] = print) -> None:  # pragma: no cover
+             log: Callable[[str], None] = print, pool=None) -> None:  # pragma: no cover
     """每日定点托管（读 config automation.daily_at，默认 09:00）。"""
     cfg = (load_config().get("automation") or {})
     hh, mm = ("09:00" if not cfg.get("daily_at") else str(cfg["daily_at"])).split(":")[:2]
@@ -275,7 +285,7 @@ def schedule(documents: list[Document],
         log(f"下一轮：{time.strftime('%m-%d %H:%M', time.localtime(time.time() + wait))}")
         time.sleep(max(1, wait))
         try:
-            run_all(documents, log)
+            run_all(documents, log, pool=pool)
         except Exception as exc:
             log(f"本轮异常：{exc}")
         time.sleep(60)                                    # 避免整点重入
@@ -344,7 +354,8 @@ def checkin_sweep(documents: list[Document],
 
 
 def _poll_round(accounts: list[Document], last_full_day: str | None,
-                log: Callable[[str], None] = print) -> str | None:
+                log: Callable[[str], None] = print,
+                pool=None) -> str | None:
     """轮询一轮：每天首轮跑全量托管（幂等），其余轮只做签到兜底。
 
     返回新的 last_full_day（全量托管的执行日期）。
@@ -352,13 +363,13 @@ def _poll_round(accounts: list[Document], last_full_day: str | None,
     today = time.strftime("%Y-%m-%d")
     if last_full_day != today:
         log(f"今日首轮：全量托管（{today}）——")
-        run_all(accounts, log)
+        run_all(accounts, log, pool=pool)
         return today
     checkin_sweep(accounts, log)
     return last_full_day
 
 
-def poll_worker(log: Callable[[str], None], stop) -> None:  # pragma: no cover
+def poll_worker(log: Callable[[str], None], stop, pool=None) -> None:  # pragma: no cover
     """Web 端自动签到线程（双模式，网页保存配置后由服务端重启线程生效）：
 
     - interval：每 N 分钟查一次签到接口，未签则补签；每天首轮全量托管
@@ -380,7 +391,8 @@ def poll_worker(log: Callable[[str], None], stop) -> None:  # pragma: no cover
             else:
                 accounts = load_accounts()
                 if accounts:
-                    last_full_day = _poll_round(accounts, last_full_day, log)
+                    last_full_day = _poll_round(accounts, last_full_day, log,
+                                                pool=pool)
                 else:
                     log("轮询：账号库为空，本轮跳过。")
                 wait = cfg["interval_minutes"] * 60
@@ -391,7 +403,7 @@ def poll_worker(log: Callable[[str], None], stop) -> None:  # pragma: no cover
             if cfg["mode"] == "daily":                 # daily 到点：跑全量
                 accounts = load_accounts()
                 if accounts:
-                    run_all(accounts, log)
+                    run_all(accounts, log, pool=pool)
                 else:
                     log("账号库为空，本轮跳过。")
                 stop.wait(60)                          # 避免整点重入

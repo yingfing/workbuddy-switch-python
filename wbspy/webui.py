@@ -362,6 +362,7 @@ def create_web_app(pool: AccountPool, api_key: str = "", port: int | None = None
             rows.append({
                 "uid": d.uid, "label": d.label(), "region": d.region,
                 "api_ready": d.api_ready, "protected": d.protected_token,
+                "auth_expired": pool.auth_expired_of(d),
                 "expires_at": d.token_expires_at, "domain": d.domain,
                 "channel": d.channel_name,
                 "channel_id": d.channel_id,
@@ -426,6 +427,8 @@ def create_web_app(pool: AccountPool, api_key: str = "", port: int | None = None
                 credits_known += 1
             if r["api_ready"]:
                 api_ready += 1
+            if r.get("auth_expired"):
+                api_ready -= 1   # 上游已判死：账面 token 未过期也不算可用
         # 30 天用量序列（按天：请求/错误/token）——概览图前端可切 7/30 天窗口
         usage = LEDGER.summary(30)
         series = [{"date": k,
@@ -661,7 +664,7 @@ def create_web_app(pool: AccountPool, api_key: str = "", port: int | None = None
             return
         app.state.auto_stop = threading.Event()
         app.state.auto_thread = threading.Thread(
-            target=poll_worker, args=(_log, app.state.auto_stop), daemon=True)
+            target=poll_worker, args=(_log, app.state.auto_stop, pool), daemon=True)
         app.state.auto_thread.start()
 
     if (load_config().get("automation") or {}).get("enabled"):
@@ -721,7 +724,7 @@ def create_web_app(pool: AccountPool, api_key: str = "", port: int | None = None
 
         def worker():
             try:
-                run_all(accounts, _log)
+                run_all(accounts, _log, pool=pool)
             except Exception as exc:
                 _log(f"异常：{exc}")
             finally:

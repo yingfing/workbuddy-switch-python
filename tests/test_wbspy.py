@@ -1808,9 +1808,9 @@ class TestCheckinPoller(unittest.TestCase):
         from wbspy import automation
         docs = [self._doc("p6")]
         calls = []
-        with patch.object(automation, "run_all", lambda a, l: calls.append("full")), \
+        with patch.object(automation, "run_all", lambda a, l=None, **k: calls.append("full")), \
              patch.object(automation, "checkin_sweep",
-                          lambda a, l: calls.append("sweep")):
+                          lambda a, l=None, **k: calls.append("sweep")):
             day = automation._poll_round(docs, None, log=lambda *_: None)
             self.assertEqual(calls, ["full"])            # 首轮：全量
             self.assertEqual(day, automation.time.strftime("%Y-%m-%d"))
@@ -4639,7 +4639,7 @@ class TestEdgeSync(unittest.TestCase):
         class _P:
             documents = {"k": _Doc()}
 
-        def fake_run_all(docs, log=None):
+        def fake_run_all(docs, log=None, **kwargs):
             assert docs and docs[0].uid == "u-1"
             done.set()
             return {}
@@ -8291,9 +8291,9 @@ class TestCheckinPoller(unittest.TestCase):
         from wbspy import automation
         docs = [self._doc("p6")]
         calls = []
-        with patch.object(automation, "run_all", lambda a, l: calls.append("full")), \
+        with patch.object(automation, "run_all", lambda a, l=None, **k: calls.append("full")), \
              patch.object(automation, "checkin_sweep",
-                          lambda a, l: calls.append("sweep")):
+                          lambda a, l=None, **k: calls.append("sweep")):
             day = automation._poll_round(docs, None, log=lambda *_: None)
             self.assertEqual(calls, ["full"])            # 首轮：全量
             self.assertEqual(day, automation.time.strftime("%Y-%m-%d"))
@@ -11122,7 +11122,7 @@ class TestEdgeSync(unittest.TestCase):
         class _P:
             documents = {"k": _Doc()}
 
-        def fake_run_all(docs, log=None):
+        def fake_run_all(docs, log=None, **kwargs):
             assert docs and docs[0].uid == "u-1"
             done.set()
             return {}
@@ -13039,3 +13039,42 @@ class TestAccountDeleteTombstone(unittest.TestCase):
 if __name__ == "__main__":
     unittest.main()
     unittest.main()
+
+
+class TestAuthExpired(unittest.TestCase):
+    """上游 401 判死 → 硬标记：退出调度/手机连接，重新登录或续期成功才撤销。"""
+
+    def _pool(self):
+        from wbspy.pool import AccountPool
+        return AccountPool([parse_auth({"account": {"uid": "b1", "nickname": "莲"},
+                            "auth": {"accessToken": "t1", "domain": "www.codebuddy.cn"}})])
+
+    def test_mark_excludes_from_healthy_and_recovers_on_relogin(self):
+        p = self._pool()
+        doc = next(iter(p.documents.values()))
+        self.assertIn("b1", [d.uid for d in p.healthy()])
+        p.mark_auth_expired(doc, source="测试")
+        self.assertNotIn("b1", [d.uid for d in p.healthy()])
+        self.assertTrue(p.auth_expired_of(doc))
+        doc2 = parse_auth({"account": {"uid": "b1", "nickname": "莲"},
+                           "auth": {"accessToken": "t1-new", "domain": "www.codebuddy.cn"}})
+        p.refresh_documents([doc2])                 # 重新登录 → 自动撤销
+        self.assertIn("b1", [d.uid for d in p.healthy()])
+
+    def test_run_once_marks_on_checkin_401_then_skips(self):
+        from unittest.mock import patch, MagicMock
+        from wbspy import automation
+        from wbspy.upstream import UpstreamError
+        p = self._pool()
+        doc = next(iter(p.documents.values()))
+        client = MagicMock()
+        client.checkin_status.side_effect = UpstreamError(
+            401, "upstream_auth_expired", "登录授权已失效，请重新授权。")
+        with patch.object(automation, "WorkBuddyClient", return_value=client):
+            summary = automation.run_once(doc, log=lambda *_: None, pool=p)
+        self.assertIn("失败", summary.get("checkin", ""))
+        self.assertTrue(p.auth_expired_of(doc))
+        with patch.object(automation, "WorkBuddyClient", return_value=client):
+            summary2 = automation.run_once(doc, log=lambda *_: None, pool=p)
+        self.assertIn("skip", summary2)
+        self.assertEqual(client.checkin_status.call_count, 1)

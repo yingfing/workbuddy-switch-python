@@ -517,7 +517,7 @@ def make_default_handlers(pool, log: Callable[[str], None] = print,
                 from .automation import run_all
                 docs = list(pool.documents.values())
                 log(f"[mobile] task：启动自动化（{len(docs)} 个账号）")
-                run_all(docs, log)
+                run_all(docs, log, pool=pool)
                 log("[mobile] task：自动化完成")
             except Exception as exc:
                 log(f"[mobile] task 失败：{exc}")
@@ -761,11 +761,19 @@ class MobileGateway:
                     break                   # 账号被移出池子（对象已被替换）
                 if not (doc.token and not doc.protected_token):
                     break                   # 凭据失效 → 退出，监督循环会重新对账
+                _key = getattr(self.pool, "_key", lambda d: d.uid)
+                if getattr(self.pool, "auth_expired_of", None) and \
+                        self.pool.auth_expired_of(doc):
+                    break                   # 上游已判死（401）：熔断退出，重新授权后自动回
                 try:
                     self._session(doc)
                     delay = RECONNECT_BASE_S
                 except (MobileGatewayError, WsError, OSError, ValueError) as exc:
                     self._account_status(uid, last_error=str(exc)[:300])
+                    if "401" in str(exc) and getattr(self.pool, "mark_auth_expired", None):
+                        # token 被上游吊销：别再无限重试刷 401，标记并熔断
+                        self.pool.mark_auth_expired(doc, source="手机连接")
+                        break
                     self.log(f"[mobile] {uid[:8]}… 连接中断：{exc}")
                 except Exception as exc:      # 框架级意外：保命，退避重试
                     self._account_status(uid, last_error=repr(exc)[:300])

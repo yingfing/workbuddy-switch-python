@@ -118,6 +118,9 @@ class AccountPool:
         self.documents = {_key(d): d for d in documents}
         self.clients = {k: _client_for(doc) for k, doc in self.documents.items()}
         self.dead_until: dict[tuple[str, str], float] = {}   # 凭据失效账号的复活时间
+        self.auth_expired: set[tuple[str, str]] = set()      # 上游已判死（401）的账号：
+                                                             # token 被吊销，refresh 也救不回，
+                                                             # 只剩人工重新扫码一条路
         self.cooldowns = CooldownTable()
         self.last_used: dict[tuple[str, str], float] = {}    # balanced 策略权重依据
         self.session_map: dict[str, tuple[tuple[str, str], float]] = {}  # 会话粘性
@@ -170,6 +173,7 @@ class AccountPool:
                        f"——请到账号页重新网页授权")
             return False
         self.dead_until.pop(k, None)     # 续期成功 → 原地复活（清死亡标记）
+        self.auth_expired.discard(k)     # refresh 能救回 = 上游没真吊销，撤授权失效标记
         self._mba_cache = None           # 模型目录缓存作废（凭据变了）
         self._emit(f"「{doc.label()}」凭据被上游拒绝，refresh_token 当场续期成功，账号复活")
         return True
@@ -196,6 +200,7 @@ class AccountPool:
                 self.clients[k] = _client_for(doc)
                 if doc.api_ready:
                     self.dead_until.pop(k, None)
+                    self.auth_expired.discard(k)   # 重新登录/换新凭据 → 撤销失效标记
 
     def client(self, doc: Document):
         """某账号的渠道客户端（网关/自动化按此取，不手拼 key）。"""
@@ -229,6 +234,8 @@ class AccountPool:
         """
         now = now if now is not None else time.time()
         k = _key(doc)
+        if k in self.auth_expired:
+            return False                 # 上游已判死（401 吊销）：只等人工重新授权
         if "chat" not in doc.capabilities or not doc.api_ready or self.dead_until.get(k, 0) > now:
             return False                 # 渠道未声明 chat 能力 / 死亡 → 不进上游路由
         if doc.channel_id in self.disabled_channels():
@@ -554,10 +561,30 @@ class AccountPool:
         waits = [w for w in waits if w > 0]
         return min(waits) if waits else None
 
+    def mark_auth_expired(self, doc: Document, source: str = "") -> None:
+        """上游 401 判死（token 吊销）：标记后账号退出一切调度与设备连接，
+        仅在重新登录（refresh_documents）或救命续期成功后撤销。幂等。"""
+        k = _key(doc)
+        if k in self.auth_expired:
+            return
+        self.auth_expired.add(k)
+        for s in [s for s, (bk, _) in self.session_map.items() if bk == k]:
+            del self.session_map[s]
+        self._mba_cache = None               # 模型目录即时作废：失效账号的模型下架
+        self._emit(f"「{doc.label()}」登录授权已失效（{source or '上游 401'}），"
+                   f"已从可用列表与手机连接中摘除——请在面板重新扫码授权")
+
+    def auth_expired_of(self, doc: Document) -> bool:
+        return _key(doc) in self.auth_expired
+
     def apply_error(self, doc: Document, error: UpstreamError, model: str) -> None:
         """按错误类型记账冷却 / 死亡。死亡时解绑其全部会话粘性。"""
         k = _key(doc)
         if error.kind == "auth":
+            if error.code == "upstream_auth_expired" and not _can_refresh(doc):
+                # token 被上游吊销且没有 refresh_token 可自救：硬标记，等人工
+                self.mark_auth_expired(doc, source="对话请求 401")
+                return
             self.dead_until[k] = time.time() + 300   # 5 分钟后允许刷新重试
             for s in [s for s, (bk, _) in self.session_map.items() if bk == k]:
                 del self.session_map[s]
@@ -580,6 +607,7 @@ class AccountPool:
             "api_ready": d.api_ready,
             "token_expires_at": d.token_expires_at,
             "dead": self.dead_until.get(_key(d), 0) > now,
+            "auth_expired": _key(d) in self.auth_expired,
             "cooldowns": [c for c in self.cooldowns.snapshot()
                           if c["uid"].endswith("::" + d.uid)],
         } for d in self.documents.values()]

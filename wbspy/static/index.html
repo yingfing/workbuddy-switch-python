@@ -1483,10 +1483,12 @@ async function loadAccounts() {
       ? `<td class="drag-handle" title=t("kd474e3") style="cursor:grab;user-select:none">☰</td>` : '<td></td>';
     return `<tr draggable="${dist === 'priority'}" data-uid="${a.uid}" data-group="${a.group}">
     ${drag}
-    <td><span class="dot ${a.api_ready ? 'g' : (a.protected ? 'y' : 'r')}"></span>${
-      a.api_ready ? t("td0315d") : (a.protected ? t("t6ca5c0") : t("tb6d7dc"))}</td>
+    <td>${a.auth_expired
+      ? '<span class="dot r"></span><span style="color:var(--bad)">授权失效</span>'
+      : `<span class="dot ${a.api_ready ? 'g' : (a.protected ? 'y' : 'r')}"></span>${
+      a.api_ready ? t("td0315d") : (a.protected ? t("t6ca5c0") : t("tb6d7dc"))}`}</td>
     <td>${a.label}</td><td>${a.channel || a.domain || '—'}</td><td>${_regionText(a)}</td>
-    <td>${a.api_ready ? '✓' : '—'}</td>
+    <td>${a.auth_expired ? '<span style="color:var(--bad)">✗</span>' : (a.api_ready ? '✓' : '—')}</td>
     <td id="${qid(a.uid)}">${cred}</td>
     <td>${(() => {
       // 云端授权仅 workbuddy 渠道支持（官方会话 azp=console 通道）；其他渠道无从谈起
