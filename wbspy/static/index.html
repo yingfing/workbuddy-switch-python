@@ -151,11 +151,7 @@ a{color:var(--accent);text-decoration:none}
 .ldTabs button.on{color:var(--text);background:var(--panel-2);border-color:var(--line)}
 .ldBody{flex:1;overflow:hidden;display:flex;flex-direction:column}
 #ldLive{flex:1;max-height:none}
-#ldHist{flex:1;overflow:auto}
-#ldHist .hcard{border:1px solid var(--line);border-radius:var(--r);padding:10px 12px;
   margin-bottom:8px;background:var(--panel);font-size:12px}
-#ldHist .hcard .when{color:var(--dim);font-size:11px;margin-bottom:4px}
-#ldHist .hcard .line{padding:2px 0;color:var(--log-fg);font:11.5px/1.7 ui-monospace,Consolas,monospace}
 /* ── Modern polish：环境光 + 层次浮起 + 微动效（零依赖纯 CSS）────────────── */
 body{position:relative}
 body::before,body::after{content:"";position:fixed;border-radius:50%;filter:blur(90px);
@@ -495,7 +491,7 @@ th{text-transform:uppercase;font-size:10.5px;letter-spacing:.6px}
         <span class="pill" id="pollCleanTag" style="color:var(--ok)" data-i18n="k945e14">✓ 节奏与推送已保存并生效</span>
         <span class="qmark" data-tip="改动节奏或推送地址后，保存按钮才会亮起；没亮就说明当前配置已是保存过的。保存立即生效，无需重启。" tabindex="0">?</span>
       </div>
-      <div class="pill" data-i18n="k2d3d7d">历史轮次看下面的「运行历史」；右下角 📜 悬浮钮任何页面可开日志抽屉。<span class="qmark" data-tip="每轮托管的时间线、逐账号结果、报错详情：短日志看「运行历史」表格，完整输出点右下角 📜 打开日志抽屉（实时/历史/调试三个页签）。" tabindex="0">?</span></div>
+      <div class="pill" data-i18n="k2d3d7d">历史轮次看下面的「运行历史」；右下角 📜 悬浮钮任何页面可开日志抽屉。<span class="qmark" data-tip="每轮托管的时间线、逐账号结果、报错详情：短日志看「运行历史」表格，完整输出点右下角 📜 打开日志抽屉（实时 / 调试两个页签）。" tabindex="0">?</span></div>
     </div>
     <div class="card">
       <h2 data-i18n="t19cd85">手机连接 <span class="tag">手机 App「连接电脑端」直连本网关 · edge-sync 协议</span></h2>
@@ -512,12 +508,6 @@ th{text-transform:uppercase;font-size:10.5px;letter-spacing:.6px}
         <b style="color:var(--bad)" data-i18n="k7df8fe">最近异常：</b><span id="mobileErr" style="color:var(--bad)"></span>
       </div>
       <div class="pill" data-i18n="kca7448">手机端入口：WorkBuddy App → 设置 → 连接电脑端。指令集见 <code>docs/mobile-pairing-protocol.md</code>。</div>
-    </div>
-    <div class="card">
-      <h2 data-i18n="t284a98">运行日志 <span class="tag" id="autoLogTag">实时刷新 · 最近 60 行</span></h2>
-      <pre id="autoLogBox" style="max-height:340px;overflow:auto;background:var(--panel-2);
-        border:1px solid var(--line);border-radius:var(--r);padding:12px 14px;margin:0;
-        color:var(--log-fg);font:11.5px/1.7 ui-monospace,Consolas,monospace;white-space:pre-wrap" data-i18n="kb47d0e">暂无日志。</pre>
     </div>
     <div class="card">
       <h2 data-i18n="tb91fb6">运行历史 <span class="qmark" data-tip="保留最近 10 轮，落盘 <code>~/.wbspy/automation-history.json</code>，重启不丢。" tabindex="0">?</span></h2>
@@ -585,11 +575,6 @@ th{text-transform:uppercase;font-size:10.5px;letter-spacing:.6px}
       <div class="gwSec">
         <div class="gwTitle" data-i18n="t0fa9e7">视觉透传（识图） <button class="btn sm" id="visSwitch" onclick="visSwitchToggle()">…</button></div>
         <span class="qmark" data-tip="识图开关：开启后 WorkBuddy 泳道模型在目录里声明视觉能力（<code>input: [&quot;text&quot;,&quot;image&quot;]</code>），客户端可传图，图片原样发往上游；关闭后图片在网关被剥成文字占位，上游零图片流量。立即生效。" tabindex="0">?</span>
-      </div>
-
-      <div class="gwSec">
-        <div class="gwTitle" data-i18n="t902e40">记忆注入 <button class="btn sm" id="memSwitch" onclick="memSwitchToggle()">…</button></div>
-        <span class="qmark" data-tip="记忆开关：开启后 workbuddy 泳道对话自动拉取账号池全部账号的服务端长期记忆并合并注入（每段标注来源账号）（手机 App「记忆」同源，含工作背景/近期动态等），以 system 消息注入上下文——手机端让 AI「记住」的事在 API 调用里也生效。快照缓存 10 分钟，与桌面端同步节奏一致；拉取失败静默跳过不阻塞对话。响应头 <code>X-Wbspy-Memory</code> 标注注入版本。立即生效。" tabindex="0">?</span>
       </div>
 
       <div class="gwSec">
@@ -733,13 +718,11 @@ th{text-transform:uppercase;font-size:10.5px;letter-spacing:.6px}
   </div>
   <div class="ldTabs">
     <button class="on" data-lt="live" onclick="logTab('live')" data-i18n="ta94180">实时日志</button>
-    <button data-lt="hist" onclick="logTab('hist')" data-i18n="t81defe">历史轮次</button>
     <button data-lt="debug" onclick="logTab('debug')" data-i18n="tc67a87">调试日志</button>
   </div>
   <div class="ldBody">
     <div id="ldLive" class="log" data-i18n="kb47d0e">暂无日志。</div>
-    <div id="ldHist" hidden></div>
-    <div id="ldDebug" hidden>
+        <div id="ldDebug" hidden>
       <div style="display:flex;gap:8px;margin-bottom:8px;align-items:center">
         <button class="btn sm" id="dbgToggle" onclick="toggleDebug()"></button>
         <button class="btn sm ghost" onclick="clearDebug()" data-i18n="t288f0c">清空</button>
@@ -1799,18 +1782,6 @@ async function pollAuto() {
   $('#autoHistEmpty').hidden = hist.length > 0;
   $('#autoHistTable').style.display = hist.length ? '' : 'none';
   $('#autoHistTable tbody').innerHTML = histRowsHtml(hist);
-  // 日志主体实时刷新：内容签名没变就跳过重绘，贴底跟随手动上翻
-  const lb = $('#autoLogBox');
-  if (lb) {
-    const lines = r.data.log || [];
-    const txt = lines.join('\n') || t("k957fb5");
-    $('#autoLogTag').textContent = r.data.running ? t("k5778a3") : t("kc4e2b5");
-    if (lb.textContent !== txt) {
-      const stick = lb.scrollHeight - lb.scrollTop - lb.clientHeight < 40;
-      lb.textContent = txt;
-      if (stick) lb.scrollTop = lb.scrollHeight;
-    }
-  }
   if ($('#tab-auto').hidden === false) setTimeout(pollAuto, 2500);
 }
 
@@ -1834,11 +1805,9 @@ function logTab(t) {
   document.querySelectorAll('.ldTabs button').forEach(b =>
     b.classList.toggle('on', b.dataset.lt === t));
   $('#ldLive').hidden = t !== 'live';
-  $('#ldHist').hidden = t !== 'hist';
   $('#ldDebug').hidden = t !== 'debug';
   dbgPoll(t === 'debug');                    // 调试标签激活期间自动刷新
   livePoll(logDrawerOpen && t === 'live');   // 切回实时标签恢复轮询
-  if (t === 'hist') loadHistToDrawer();
   if (t === 'debug') loadDebugToDrawer();
 }
 async function toggleMobileDebug(force) {
@@ -1870,27 +1839,9 @@ async function loadLogDrawer() {
     if (stick) el.scrollTop = el.scrollHeight;
   }
 }
-async function loadHistToDrawer() {
-  try {
-    const r = await api('/api/automation/status');
-    const hist = r.data.history || [];
-    $('#ldHist').innerHTML = hist.length ? hist.map(h => {
-      const when = h.at ? new Date(h.at).toLocaleString() : '—';
-      const ok = h.ok > 0 ? `<span style="color:var(--ok)">${h.ok}/${h.accounts} 账号执行</span>`
-                           : `<span style="color:var(--dim)">0 执行</span>`;
-      const lines = (h.results || []).map(rr => {
-        const parts = Object.entries(rr.summary || {}).map(([k, v]) =>
-          typeof v === 'string' ? `${k}: ${v}` : `${k}: ${JSON.stringify(v)}`);
-        return `<div class="line"><b>${rr.label}</b> —— ${parts.join(' · ') || t("t87cfb9")}</div>`;
-      }).join('');
-      return `<div class="hcard"><div class="when">${when} · ${ok}</div>${lines}</div>`;
-    }).join('') : '<div class="empty">还没有运行记录。</div>';
-  } catch {}
-}
-
 // -- 一键复制：把当前标签的日志全文送进剪贴板（手机上报错贴给别人/贴给 AI 排障）--
 async function copyLog() {
-  const map = {live: '#ldLive', hist: '#ldHist', debug: '#ldDebugList'};
+  const map = {live: '#ldLive', debug: '#ldDebugList'};
   const el = document.querySelector(map[logTabCur] || '#ldLive');
   const text = (el ? el.innerText : '').trim();
   if (!text) { toast(t("kf04ee3"), false); return; }
@@ -2200,7 +2151,6 @@ async function loadGateway() {
   gwState.enabled = !!gs.data.enabled;
   gwState.aggregate = gs.data.aggregate !== false;
   gwState.vision = gs.data.vision !== false;
-  gwState.memory_inject = gs.data.memory_inject !== false;
   gwState.port = gs.data.port || '';
   $('#gwPortNow').textContent = gs.data.current_port
     ? `${gs.data.current_port}（当前监听）` + (gwState.port && +gwState.port !== gs.data.current_port ? ` → 待重启切到 ${gwState.port}` : '')
@@ -2208,7 +2158,6 @@ async function loadGateway() {
   paintGwSwitch();
   paintAggSwitch();
   paintVisSwitch();
-  paintMemSwitch();
   gwState.fbGroups = gs.data.fallback_groups || [];
   renderFbGroups();
   const m = await api('/api/models');
@@ -2283,24 +2232,6 @@ function paintVisSwitch() {
   const b = $('#visSwitch');
   b.textContent = gwState.vision ? t("ke59488") : t("kf2832c");
   b.style.color = gwState.vision ? 'var(--ok)' : 'var(--bad)';
-}
-
-function paintMemSwitch() {
-  const b = $('#memSwitch');
-  b.textContent = gwState.memory_inject ? t("k4300d6") : t("k99e1e9");
-  b.style.color = gwState.memory_inject ? 'var(--ok)' : 'var(--bad)';
-}
-
-async function memSwitchToggle() {
-  const r = await api('/api/settings/gateway', {
-    method: 'POST', headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify({memory_inject: !gwState.memory_inject})});
-  if (!r.ok) return toast(r.error, false);
-  gwState.memory_inject = !!r.data.memory_inject;
-  paintMemSwitch();
-  toast(gwState.memory_inject
-    ? t("k0666aa")
-    : t("k0c7321"));
 }
 
 // -- 模型容灾组：关键词圈备胎池，模型整体挂掉时自动降级（v0.2.55）--
