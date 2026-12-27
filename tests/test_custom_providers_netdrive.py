@@ -189,5 +189,53 @@ class TestNetDrive(unittest.TestCase):
             netdrive_client(doc=doc)
 
 
+class TestCleanupEnded(unittest.TestCase):
+    """云端对话清理：dry-run 报告 / execute 真删 / 失败隔离 / 自定义状态。"""
+
+    def _agent(self, convs, del_status=204):
+        from wbspy.acp_agent import AcpAgent
+        doc = MagicMock(); doc.uid = "u1"; doc.raw = {"auth": {"consoleToken": "t"}}
+        a = AcpAgent(doc=doc)
+        a.http = MagicMock()
+        list_resp = MagicMock(); list_resp.status_code = 200
+        list_resp.json.return_value = {"data": {"conversations": convs}}
+        del_resp = MagicMock(); del_resp.status_code = del_status
+        a.http.get.return_value = list_resp
+        a.http.delete.return_value = del_resp
+        return a
+
+    @staticmethod
+    def _c(cid, st):
+        return {"id": cid, "status": st}
+
+    def test_dry_run_reports_without_delete(self):
+        a = self._agent([self._c("a", "closed"), self._c("b", "running"),
+                         self._c("c", "ended")])
+        rep = a.cleanup_ended_conversations()
+        self.assertEqual(rep["dry_run"], True)
+        self.assertEqual(rep["candidates"], ["a", "c"])
+        self.assertEqual(rep["deleted"], [])
+        a.http.delete.assert_not_called()
+
+    def test_execute_deletes_only_ended(self):
+        a = self._agent([self._c("a", "closed"), self._c("b", "running")])
+        rep = a.cleanup_ended_conversations(dry_run=False)
+        self.assertEqual(rep["deleted"], ["a"])
+        a.http.delete.assert_called_once()
+        self.assertIn("/conversations/a", a.http.delete.call_args[0][0])
+
+    def test_delete_error_isolated(self):
+        a = self._agent([self._c("a", "closed"), self._c("b", "ended")],
+                        del_status=403)
+        rep = a.cleanup_ended_conversations(dry_run=False)
+        self.assertEqual(rep["deleted"], [])
+        self.assertEqual(len(rep["errors"]), 2)   # 两个都失败但互不影响
+
+    def test_custom_statuses(self):
+        a = self._agent([self._c("a", "closed"), self._c("b", "running")])
+        rep = a.cleanup_ended_conversations(statuses=("running",))
+        self.assertEqual(rep["candidates"], ["b"])
+
+
 if __name__ == "__main__":
     unittest.main()

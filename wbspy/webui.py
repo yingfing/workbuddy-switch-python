@@ -35,7 +35,7 @@ import time
 from pathlib import Path
 
 import requests
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -612,6 +612,34 @@ def create_web_app(pool: AccountPool, api_key: str = "", port: int | None = None
         except Exception as exc:
             raise HTTPException(502, str(exc))
         return _ok({"conversation": data})
+
+    @app.post("/api/cloud/conversations/cleanup")
+    def cloud_conversations_cleanup(payload: dict = Body(default={})):
+        """清理生命周期已结束的云端会话（execute=true 才真删）。"""
+        from .acp_agent import AcpAgent, ENDED_STATUSES
+        from .cloud_sessions import _console_fields
+        execute = bool(payload.get("execute"))
+        statuses = tuple(payload.get("statuses") or ()) or ENDED_STATUSES
+        size = int(payload.get("size") or 100)
+        total: dict = {"scanned": 0, "candidates": [], "deleted": [],
+                       "errors": [], "accounts": 0, "dry_run": not execute}
+        for d in list(pool.documents.values()):
+            if not _console_fields(d)[0]:
+                continue
+            try:
+                rep = AcpAgent(doc=d).cleanup_ended_conversations(
+                    size=size, statuses=statuses, dry_run=not execute)
+            except Exception as exc:                      # noqa: BLE001
+                total["errors"].append({"account": d.uid, "error": str(exc)})
+                continue
+            total["accounts"] += 1
+            total["scanned"] += rep["scanned"]
+            total["candidates"] += rep["candidates"]
+            total["deleted"] += rep["deleted"]
+            for e in rep["errors"]:
+                e["account"] = d.uid
+                total["errors"].append(e)
+        return _ok(total)
 
     # -- 自动化 ---------------------------------------------------------------
 

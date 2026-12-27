@@ -108,6 +108,10 @@ nav button.on{color:var(--acc);font-weight:600}
   </section>
   <!-- 官方会话 -->
   <section class="view" id="v-cloud">
+    <div style="display:flex;align-items:center;gap:8px;margin-bottom:8px">
+      <b style="flex:1;font-size:14px">云端会话</b>
+      <button class="btn ghost" id="cloudCleanBtn" onclick="cleanupCloud()">🧹 清理</button>
+    </div>
     <div id="cloudList"><div class="empty">加载中…</div></div>
     <div id="cloudDetail" style="display:none">
       <div style="display:flex;align-items:center;gap:8px;margin-bottom:10px">
@@ -366,6 +370,29 @@ async function openCloud(cid){
   }catch(e){$('cloudList').innerHTML='<div class="empty">加载失败：'+e.message+'</div>'}
 }
 function cloudBack(){$('cloudDetail').style.display='none';loadCloud();}
+async function cleanupCloud(){
+  const btn=$('cloudCleanBtn');
+  if(btn.dataset.armed!=='1'){           // 第一次点：dry-run 报告，二次确认才真删
+    btn.dataset.armed='1';btn.textContent='⚠ 确认删除？';
+    setTimeout(()=>{btn.dataset.armed='0';btn.textContent='🧹 清理';},6000);
+    try{
+      const r=await (await api('/api/cloud/conversations/cleanup',{method:'POST'})).json();
+      if(!r.ok)throw new Error(r.detail||r.message||'失败');
+      const d=r.data;
+      alert(`扫描 ${d.scanned} 个会话，${d.candidates.length} 个已结束待删除。\n再点一次「⚠ 确认删除」执行。`);
+    }catch(e){alert('清理预检失败：'+e.message);btn.dataset.armed='0';btn.textContent='🧹 清理';}
+    return;}
+  btn.dataset.armed='0';btn.textContent='🧹 清理';
+  try{
+    const r=await (await api('/api/cloud/conversations/cleanup',
+      {method:'POST',headers:{'Content-Type':'application/json'},
+       body:JSON.stringify({execute:true})})).json();
+    if(!r.ok)throw new Error(r.detail||r.message||'失败');
+    const d=r.data;
+    alert(`已删除 ${d.deleted.length} 个会话${d.errors.length?`（${d.errors.length} 个失败）`:''}`);
+    loadCloud();
+  }catch(e){alert('清理失败：'+e.message)}
+}
 
 /* ---- init ---- */
 async function init(){

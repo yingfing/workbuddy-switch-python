@@ -32,6 +32,8 @@ UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36")
 CONVERSATION_ORIGINS = "agents,workbuddy-mp,workbuddy-app,openapi,workbuddy-deploy"
 SSE_READY_WAIT = 3.0
+# 视为「生命周期已结束」的会话状态（清理候选）。running/active 不动。
+ENDED_STATUSES = ("closed", "ended", "archived", "finished")
 # 复用会话时用 loadSession 恢复历史（否则上下文不连续）。
 # 上游若不支持该方法会自动回退 session/new，可安全开启。
 RESUME_CONVERSATION = (__import__("os").environ.get(
@@ -91,6 +93,45 @@ class AcpAgent:
         if r.status_code != 200:
             raise AcpError("list", f"会话列表 {r.status_code}", 502)
         return (r.json().get("data") or {}).get("conversations") or []
+
+    def delete_conversation(self, cid: str) -> None:
+        """删除一个云端会话（非 200/204 视为失败抛错）。"""
+        r = self.http.delete(f"{BASE}/console/as/conversations/{cid}",
+                             headers=self._h(), timeout=30)
+        if r.status_code not in (200, 204):
+            raise AcpError("delete", f"删会话 {cid} 得到 {r.status_code}", 502)
+
+    def cleanup_ended_conversations(
+            self, size: int = 100,
+            statuses: tuple[str, ...] = ENDED_STATUSES,
+            dry_run: bool = True) -> dict:
+        """扫描会话列表，把生命周期已结束的会话删掉（dry_run 只报告不删）。
+
+        返回 {scanned, by_status, candidates, deleted, errors, dry_run}。
+        单个删除失败不中断整体（错误进 errors 列表）。
+        """
+        convs = self.list_conversations(size)
+        by_status: dict[str, int] = {}
+        candidates: list[str] = []
+        for c in convs:
+            st = str(c.get("status") or "").lower()
+            by_status[st or "unknown"] = by_status.get(st or "unknown", 0) + 1
+            cid = str(c.get("id") or c.get("conversationId") or "")
+            if st in statuses and cid:
+                candidates.append(cid)
+        report: dict[str, Any] = {
+            "scanned": len(convs), "by_status": by_status,
+            "candidates": candidates, "deleted": [], "errors": [],
+            "dry_run": bool(dry_run)}
+        if dry_run:
+            return report
+        for cid in candidates:
+            try:
+                self.delete_conversation(cid)
+                report["deleted"].append(cid)
+            except Exception as exc:                      # noqa: BLE001
+                report["errors"].append({"id": cid, "error": str(exc)})
+        return report
 
     def create_conversation(self, name: str = "dsh-subagent") -> str:
         r = self.http.post(f"{BASE}/console/as/conversations/v2",

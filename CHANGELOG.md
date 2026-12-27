@@ -5,6 +5,11 @@
 ## [0.2.87] — 2026-12-27
 
 ### Added
+- **云端会话清理**：lite 面板「官方会话」页新增 🧹 清理按钮——扫描所有
+  已云端授权账号的云端对话，删除生命周期已结束（closed/ended/archived/
+  finished）的会话；首次点击为 dry-run 预检报告，6 秒内二次点击才真删；
+  `AcpAgent.cleanup_ended_conversations()` 支持自定义状态过滤，单个删除
+  失败不中断整体
 - **自定义 OpenAI 端点**：面板新增「自定义 OpenAI 端点」卡片——任意
   OpenAI 兼容服务（中转站/OneAPI/vLLM/Ollama）填 baseUrl + Key + 模型 ID
   即接入网关，路由 `渠道ID/模型ID`，保存即出现在 /v1/models（无需重启）；
