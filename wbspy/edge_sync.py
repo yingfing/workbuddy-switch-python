@@ -40,7 +40,7 @@ API_PATH_CREDENTIALS = "/edge-cloud/credentials"
 API_PATH_REMOTE_VIEW = "/console/as/conversation-sync/devices/remote-view"
 
 CH_SDK_VERSION = "2.3.7"
-APP_VERSION = "5.6.2"
+APP_VERSION = "5.13.2"  # 对齐官方最新桌面端（2026-12-18 发布），过低会被移动端拒连
 
 EVENT_DEVICE_ONLINE = "device.online"
 EVENT_DEVICE_OFFLINE = "device.offline"

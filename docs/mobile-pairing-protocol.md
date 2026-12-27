@@ -35,7 +35,7 @@ Authorization: Bearer <accessToken> · X-User-Id: <uid> · Content-Type: applica
   "deviceName": "<主机名>",
   "useDefaultScopes": true,
   "chSdkVersion": "2.3.7",
-  "appVersion": "5.6.2",
+  "appVersion": "5.13.2",
   "capabilities": { "decompress": [] }
 }
 ```
