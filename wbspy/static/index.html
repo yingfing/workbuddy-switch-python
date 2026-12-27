@@ -437,6 +437,21 @@ th{text-transform:uppercase;font-size:10.5px;letter-spacing:.6px}
       </div>
       <span class="qmark" data-tip="渠道 ID 输入时自动补全（内置 76 家注册表）。Key 只落本机 <code>~/.wbspy/aggregate-keys.json</code>，不会上传；保存后网关目录即时刷新，无需重启。" tabindex="0">?</span>
     </div>
+    <div class="card">
+      <h2>自定义 OpenAI 端点 <span class="qmark" data-tip="接入任意 OpenAI 兼容服务（中转站、OneAPI、vLLM、本地 Ollama 等）：填 baseUrl + API Key + 模型 ID（逗号分隔）。保存后立即出现在网关 /v1/models，路由格式 <code>渠道ID/模型ID</code>。Key 只落本机，不会上传。" tabindex="0">?</span></h2>
+      <table id="cpTable"><thead><tr>
+        <th>渠道</th><th>baseUrl</th><th>模型</th><th>Key</th><th>操作</th>
+      </tr></thead><tbody></tbody></table>
+      <div class="row" style="margin-top:10px;flex-wrap:wrap">
+        <input id="cpId" placeholder="渠道 ID（留空自动生成）" style="width:160px">
+        <input id="cpName" placeholder="名称（如 中转站A）" style="width:140px">
+        <input id="cpBase" placeholder="https://xxx/v1" style="flex:1;min-width:180px">
+        <input id="cpKey" placeholder="API Key" style="width:170px">
+        <input id="cpModels" placeholder="模型 ID，逗号分隔（如 gpt-4o, deepseek-chat）" style="flex:1;min-width:200px">
+        <button class="btn" id="cpSaveBtn" onclick="saveCustomProvider(this)" hidden>💾 添加端点</button>
+        <span class="tag" id="cpCleanTag" style="color:var(--ok)">✓ 已添加</span>
+      </div>
+    </div>
   </section>
 
   <!-- 自动化 -->
@@ -2040,6 +2055,7 @@ async function loadFree() {
     <td>${a.label}</td><td>${_regionText(a)}</td>
     <td>${a.count ? `<b>${a.count}</b>` : '<span style="color:var(--bad)">目录不可用</span>'}</td></tr>`).join('');
   loadChannelKeys();
+  loadCustomProviders();
 }
 
 function _regionText(a) {
@@ -2122,6 +2138,43 @@ async function delKey(pid) {
   const r = await api('/api/keys/' + pid, {method: 'DELETE'});
   r.ok ? toast(pid + t("kf34054")) : toast(r.error || t("t2f0cfd"), false);
   loadChannelKeys();
+  loadCustomProviders();
+}
+
+// -- 自定义 OpenAI 端点 --
+async function loadCustomProviders() {
+  const r = await api('/api/custom-providers');
+  const rows = r.data || [];
+  $('#cpTable tbody').innerHTML = rows.map(x => `<tr>
+    <td><b>${x.name}</b><br><span style="opacity:.6;font-size:12px">${x.id}</span></td>
+    <td style="font-size:12px;word-break:break-all">${x.baseUrl}</td>
+    <td>${(x.models||[]).map(m=>`<span class="tag">${m.id}</span>`).join(' ')}</td>
+    <td>${x.has_key ? `<span class="tag">${x.key_hint}</span>` : '<span style="color:var(--danger,#c0392b)">缺</span>'}</td>
+    <td><button class="btn sm ghost" onclick="delCustomProvider('${x.id}')">删除</button></td>
+  </tr>`).join('') || '<tr><td colspan="5" style="opacity:.6">还没有自定义端点 —— 在下方填 baseUrl 和模型 ID 即可接入任意 OpenAI 兼容服务</td></tr>';
+}
+async function saveCustomProvider(btn) {
+  await busy(btn, async () => {
+    const body = {
+      id: $('#cpId').value.trim(), name: $('#cpName').value.trim(),
+      baseUrl: $('#cpBase').value.trim(), key: $('#cpKey').value.trim(),
+      models: $('#cpModels').value.trim(),
+    };
+    if (!body.baseUrl) return toast('请填 baseUrl', false);
+    if (!body.models) return toast('请填至少一个模型 ID', false);
+    const r = await api('/api/custom-providers', {method: 'POST',
+      headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});
+    if (!r.ok) return toast(r.error, false);
+    ['cpId','cpName','cpBase','cpKey','cpModels'].forEach(id => $('#'+id).value = '');
+    toast(`已接入 ${r.data.provider}（${r.data.models} 个模型），网关目录已刷新`);
+    loadCustomProviders(); loadChannelKeys();
+  });
+}
+async function delCustomProvider(pid) {
+  if (!confirm('删除自定义端点 ' + pid + '？')) return;
+  const r = await api('/api/custom-providers/' + pid, {method: 'DELETE'});
+  r.ok ? toast(pid + ' 已删除') : toast(r.error || '删除失败', false);
+  loadCustomProviders(); loadChannelKeys();
 }
 
 // -- 网关 --

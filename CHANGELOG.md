@@ -2,6 +2,23 @@
 
 全部 notable 变更按版本倒序记录。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。
 
+## [0.2.87] — 2026-12-27
+
+### Added
+- **自定义 OpenAI 端点**：面板新增「自定义 OpenAI 端点」卡片——任意
+  OpenAI 兼容服务（中转站/OneAPI/vLLM/Ollama）填 baseUrl + Key + 模型 ID
+  即接入网关，路由 `渠道ID/模型ID`，保存即出现在 /v1/models（无需重启）；
+  Key 落 `~/.wbspy/keys.json`（0600），端点清单落 `~/.wbspy/custom-providers.json`
+  - providers.load_providers 合并自定义条目（custom 标记），add/remove 自动
+    清 aggregate 模型索引与 /v1/models 缓存
+- **WorkBuddy 云盘（NetDrive）协议级客户端** `wbspy/netdrive.py`：
+  access-token（30 分钟缓存）/ upload-to-drive / share / issue-jump-code /
+  enterprise-info，继承 CloudConversations 的 consoleToken 自动续期。
+  ⚠️ 请求/响应形状未实测（findings §115 分片协议待逆向），响应宽容解析 +
+  错误原文透传，真机联调后修订
+
+### Fixed
+- providers.invalidate 对未装饰的 load_providers 安全降级（cache_clear 探测）
 ## [0.2.86] — 2026-12-20
 
 ### Fixed

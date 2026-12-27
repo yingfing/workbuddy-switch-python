@@ -1261,6 +1261,49 @@ def create_web_app(pool: AccountPool, api_key: str = "", port: int | None = None
         app.state.model_cached_at = 0.0     # 目录即时刷新
         return _ok({"provider": pid})
 
+    # -- 自定义 OpenAI 兼容端点（任意厂商，热生效进网关路由）-----------------
+
+    @app.get("/api/custom-providers")
+    def api_custom_providers():
+        from .providers import load_custom
+        from . import aggregate
+        keys = aggregate.load_keys()
+        rows = [{**{k: v for k, v in e.items() if k != "auth"},
+                 "has_key": bool(keys.get(e["id"], {}).get("api_key")),
+                 "key_hint": (keys.get(e["id"], {}).get("api_key") or "")[:6] + "…"
+                 if keys.get(e["id"], {}).get("api_key") else ""}
+                for e in load_custom()]
+        return _ok(rows)
+
+    @app.post("/api/custom-providers")
+    async def api_custom_providers_add(request: Request):
+        from .providers import add_custom, CustomProviderError
+        from . import aggregate
+        body = await request.json()
+        try:
+            entry = add_custom(str(body.get("name") or ""),
+                               str(body.get("baseUrl") or ""),
+                               body.get("models") or "",
+                               pid=str(body.get("id") or ""))
+        except CustomProviderError as exc:
+            return _err(str(exc))
+        if body.get("key"):
+            aggregate.save_key(entry["id"], str(body["key"]))
+        app.state.model_cached_at = 0.0
+        pool.invalidate_model_cache()
+        return _ok({"provider": entry["id"], "models": len(entry["models"])})
+
+    @app.delete("/api/custom-providers/{pid}")
+    def api_custom_providers_remove(pid: str):
+        from .providers import remove_custom
+        from . import aggregate
+        removed = remove_custom(pid)
+        if removed:
+            aggregate.remove_key(pid)
+            app.state.model_cached_at = 0.0
+            pool.invalidate_model_cache()
+        return _ok({"removed": removed})
+
     @app.delete("/api/keys/{provider}")
     def api_keys_remove(provider: str):
         from . import aggregate
