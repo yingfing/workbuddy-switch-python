@@ -60,6 +60,14 @@ nav button{background:transparent;border:1px solid transparent;color:var(--dim);
 nav .lite-link{padding:5px 12px;border-radius:8px;border:1px solid var(--line);color:var(--accent);text-decoration:none;font-size:13px;white-space:nowrap}
 nav button:hover{color:var(--text);background:var(--panel)}
 nav button.on{color:var(--text);background:var(--panel-2);border-color:var(--line)}
+/* 一级导航分组：父按钮带下拉二级菜单，激活子页时父按钮显示子页名 */
+nav .navGroup{position:relative}
+nav .navGroup .navMenu{display:none;position:absolute;top:calc(100% + 4px);left:0;z-index:50;
+  background:var(--panel);border:1px solid var(--line);border-radius:9px;padding:6px;
+  flex-direction:column;gap:2px;min-width:130px;box-shadow:0 8px 24px rgba(0,0,0,.25)}
+nav .navGroup.open .navMenu{display:flex}
+nav .navGroup .navMenu button{width:100%;text-align:left;white-space:nowrap;border-radius:6px}
+nav .navGroup .navArrow{font-size:10px;color:var(--dim)}
 .card{background:var(--panel);border:1px solid var(--line);border-radius:var(--r);
   padding:20px;margin-bottom:16px;backdrop-filter:blur(18px)}
 .card h2{font-size:14px;font-weight:600;margin-bottom:12px;display:flex;align-items:center;gap:8px}
@@ -303,15 +311,25 @@ th{text-transform:uppercase;font-size:10.5px;letter-spacing:.6px}
 
   <nav id="tabs">
     <button data-tab="dash" class="on" data-i18n="t863853">概览</button>
-    <button data-tab="login" data-i18n="t402d19">登录</button>
-    <button data-tab="accounts" data-i18n="ta8280a">账号池</button>
+    <div class="navGroup" id="navGroup-account">
+      <button class="navParent" data-group="account">账号 <span class="navArrow">▾</span></button>
+      <div class="navMenu">
+        <button data-tab="login" data-i18n="t402d19">登录</button>
+        <button data-tab="accounts" data-i18n="ta8280a">账号池</button>
+        <button data-tab="hide" data-i18n="tdd4e0b">屏蔽</button>
+      </div>
+    </div>
     <button data-tab="free" data-i18n="tcdc2d6">我的模型</button>
     <button data-tab="auto" data-i18n="t21a228">积分自动化</button>
-    <button data-tab="switch" data-i18n="tedb3d3">桌面切换</button>
     <button data-tab="gateway" data-i18n="tf332f2">网关</button>
-    <button data-tab="hide" data-i18n="tdd4e0b">屏蔽</button>
-    <button data-tab="changelog" data-i18n="t23093b">更新日志</button>
-    <button data-tab="diag" data-i18n="tfd4bef">诊断</button>
+    <div class="navGroup" id="navGroup-more">
+      <button class="navParent" data-group="more">更多 <span class="navArrow">▾</span></button>
+      <div class="navMenu">
+        <button data-tab="switch" data-i18n="tedb3d3">桌面切换</button>
+        <button data-tab="diag" data-i18n="tfd4bef">诊断</button>
+        <button data-tab="changelog" data-i18n="t23093b">更新日志</button>
+      </div>
+    </div>
     <a class="lite-link" href="/lite" target="_blank" rel="noopener"
        title="瘦客户端（手机友好）：状态 / 聊天 / 签到 / 官方会话" data-i18n="t8f1c2b">lite 版</a>
   </nav>
@@ -1054,22 +1072,49 @@ loadHealth();
 setInterval(pollMobile, 10000);              // 手机连接状态轻量刷新
 pollMobile();
 
-// -- 标签页 --
-document.querySelectorAll('#tabs button').forEach(b => b.onclick = () => {
-  document.querySelectorAll('#tabs button').forEach(x => x.classList.remove('on'));
-  b.classList.add('on');
-  ['dash','login','accounts','free','auto','switch','gateway','hide','changelog','diag'].forEach(t =>
-    $('#tab-' + t).hidden = t !== b.dataset.tab);
-  if (b.dataset.tab === 'dash') loadDashboard();
-  if (b.dataset.tab === 'accounts') loadAccounts();
-  if (b.dataset.tab === 'auto') { pollAuto(); pollMobile(); }
-  if (b.dataset.tab === 'diag') runDiag();     // 进页自动排查（结果缓存不重复打日志）
-  if (b.dataset.tab === 'switch') loadSnapshots();
-  if (b.dataset.tab === 'gateway') { loadGateway(); loadForensics(); }
-  if (b.dataset.tab === 'free') loadFree();
-  if (b.dataset.tab === 'hide') loadChannelHide();
-  if (b.dataset.tab === 'changelog') loadChangelog();
-});
+// -- 标签页（一级导航分组：父按钮下拉二级菜单，激活子页时父按钮显示子页名）--
+const TAB_LOADERS = {
+  dash: loadDashboard, accounts: loadAccounts,
+  auto: () => { pollAuto(); pollMobile(); },
+  diag: runDiag,                       // 进页自动排查（结果缓存不重复打日志）
+  switch: loadSnapshots,
+  gateway: () => { loadGateway(); loadForensics(); },
+  free: loadFree, hide: loadChannelHide, changelog: loadChangelog,
+};
+function activateTab(t) {
+  document.querySelectorAll('#tabs .navMenu button').forEach(x => {
+    x.classList.toggle('on', x.dataset.tab === t);
+    if (x.dataset.tab === t) {
+      const parent = x.closest('.navGroup');
+      const pbtn = parent?.querySelector('.navParent');
+      if (pbtn) {
+        pbtn.firstChild.textContent = x.textContent + ' ';
+        pbtn.classList.add('on');
+        parent.classList.add('open');
+      }
+    }
+  });
+  const top = document.querySelector(`#tabs > button[data-tab="${t}"]`);
+  if (top) top.classList.add('on');
+  ['dash','login','accounts','free','auto','switch','gateway','hide',
+   'changelog','diag'].forEach(t2 => $('#tab-' + t2).hidden = t2 !== t);
+  (TAB_LOADERS[t] || (() => {}))();
+}
+document.querySelectorAll('#tabs .navMenu button').forEach(b =>
+  b.onclick = e => { e.stopPropagation(); activateTab(b.dataset.tab);
+                     b.closest('.navGroup').classList.remove('open'); });
+document.querySelectorAll('#tabs > button').forEach(b =>
+  b.onclick = e => { e.stopPropagation(); activateTab(b.dataset.tab); });
+document.querySelectorAll('.navParent').forEach(b =>
+  b.onclick = e => { e.stopPropagation();
+    const g = b.closest('.navGroup');
+    // 关其他组；父按钮本身不切页，只展开/收起菜单
+    document.querySelectorAll('.navGroup').forEach(x => { if (x !== g) x.classList.remove('open'); });
+    g.classList.toggle('open');
+  });
+document.addEventListener('click', () =>
+  document.querySelectorAll('.navGroup.open').forEach(g =>
+    g.classList.remove('open')));
 
 // -- 概览仪表盘（1Panel 风格：统计卡 + 7 日用量 + 渠道分布 + 最近签到）--
 const _DASH_COLORS = ['#4cc2ff','#8b7aff','#6ccb5f','#ffd426','#ff99a4','#00d4b8','#ff8f5f','#c7bcff'];
