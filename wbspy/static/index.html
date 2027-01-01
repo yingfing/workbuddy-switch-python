@@ -844,6 +844,13 @@ window.addEventListener('beforeunload', e => {
 });
 
 // -- 健康总览（首屏报警：哪里不行、怎么搞） --
+// 精简口径：默认只留一行（状态 + 可用账号数 + 可用率），泳道明细与
+// 36 格可用率条收进「详情」展开——横幅是首屏，信息密度不能太高。
+let _healthDetail = false;
+function toggleHealthDetail() {
+  _healthDetail = !_healthDetail;
+  loadHealth();
+}
 async function loadHealth() {
   try {
     const r = await api('/api/health');
@@ -854,26 +861,33 @@ async function loadHealth() {
       .map(([n, s]) => `${n} ${s.alive}/${s.total}`)
       .join(' · ');
     const av = d.availability || [];
-    const avHtml = renderAvailability(av);
     const avOk = av.filter(b => b.requests && !b.errors).length;
     const avTotal = av.filter(b => b.requests).length;
     const avRate = avTotal ? Math.round(avOk / avTotal * 100) : null;
+    const detailBtn = `<a style="color:var(--dim);cursor:pointer;white-space:nowrap"
+        onclick="toggleHealthDetail()">${_healthDetail ? '收起详情' : '详情 ▾'}</a>`;
+    const detail = _healthDetail
+      ? `<div style="margin-top:8px;display:grid;gap:6px;font-size:12px;color:var(--dim)">
+           <div>泳道：${laneBits || '（无）'}</div>
+           ${av.length ? `<div class="avRow">${renderAvailability(av)}</div>` : ''}
+         </div>`
+      : '';
     if (!alerts.length) {
       bar.style.background = 'var(--ok-bg)';
       bar.innerHTML = `<b style="color:var(--ok-fg)">✓ 服务运行正常</b>
-        <span style="color:var(--dim);margin-left:10px">池内 ${d.alive}/${d.total} 个账号可用 —— ${laneBits}</span>
-        ${avHtml}
-        ${avRate !== null ? `<span style="color:var(--dim);margin-left:10px">近 3 小时可用率 ${avRate}%</span>` : ''}`;
+        <span style="color:var(--dim);margin-left:10px">${d.alive}/${d.total} 个账号可用</span>
+        ${avRate !== null ? `<span style="color:var(--dim);margin-left:10px">近 3 小时可用率 ${avRate}%</span>` : ''}
+        ${detailBtn}${detail}`;
       return;
     }
     const errs = alerts.filter(a => a.level === 'error').length;
     const bg = errs ? 'var(--bad-bg)' : 'var(--warn-bg, rgba(255,212,38,.12))';
     const fg = errs ? 'var(--bad-fg)' : 'var(--warn)';
     bar.style.background = bg;
-    bar.innerHTML = `<b style="color:${fg};cursor:pointer" onclick="toggleHealthList()">⚠ ${errs ? errs + t("k6d0d23") : alerts.length + t("t2cd34a")}需要处理（点击收起）</b>
-      <span style="color:var(--dim);margin-left:10px">${d.alive}/${d.total} 个账号可用 —— ${laneBits}</span>
-      ${avHtml}
-      <div id="healthList" style="margin-top:8px;display:grid;gap:6px">
+    bar.innerHTML = `<b style="color:${fg}">⚠ ${errs ? errs + t("k6d0d23") : alerts.length + t("t2cd34a")}需要处理</b>
+      <span style="color:var(--dim);margin-left:10px">${d.alive}/${d.total} 个账号可用</span>
+      ${detailBtn}${detail}
+      <div style="margin-top:8px;display:grid;gap:6px">
         ${alerts.map(a => `
           <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:12px;
                       padding:6px 10px;border-radius:6px;background:rgba(128,128,128,.08)">
@@ -963,10 +977,6 @@ async function copyFaultReport() {
     ta.remove();
   }
   toast(done ? `已复制 ${text.split('\n').length} 行故障报告` : t("k5f2454"), done);
-}
-function toggleHealthList() {
-  const l = $('#healthList');
-  if (l) l.remove(); else loadHealth();          // 收起 / 重渲染展开
 }
 function gotoTab(t) {
   const btn = document.querySelector(`#tabs button[data-tab="${t}"]`);
