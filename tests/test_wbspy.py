@@ -502,12 +502,12 @@ class TestCapabilities(unittest.TestCase):
         self.assertEqual(qd.capabilities, frozenset({"chat", "models", "checkin"}))
 
     def test_cline_capabilities(self):
-        """Cline 已接 OpenAI 兼容 API：chat/models/refresh 有、签到/余额无。"""
+        """Cline 已接 OpenAI 兼容 API：chat/models/refresh/credits 有、签到无。"""
         from wbspy.document import parse_auth
         doc = parse_auth({"account": {"uid": "u", "nickname": "n"},
                           "auth": {"accessToken": "t", "domain": "api.cline.bot"}})
         self.assertEqual(doc.capabilities,
-                         frozenset({"chat", "models", "refresh"}))
+                         frozenset({"chat", "models", "refresh", "credits"}))
 
     def test_channel_names_come_from_registry(self):
         """channel_name 必须与注册表同名（单一事实来源）。"""
@@ -6805,12 +6805,12 @@ class TestCapabilities(unittest.TestCase):
         self.assertEqual(qd.capabilities, frozenset({"chat", "models", "checkin"}))
 
     def test_cline_capabilities(self):
-        """Cline 已接 OpenAI 兼容 API：chat/models/refresh 有、签到/余额无。"""
+        """Cline 已接 OpenAI 兼容 API：chat/models/refresh/credits 有、签到无。"""
         from wbspy.document import parse_auth
         doc = parse_auth({"account": {"uid": "u", "nickname": "n"},
                           "auth": {"accessToken": "t", "domain": "api.cline.bot"}})
         self.assertEqual(doc.capabilities,
-                         frozenset({"chat", "models", "refresh"}))
+                         frozenset({"chat", "models", "refresh", "credits"}))
 
     def test_channel_names_come_from_registry(self):
         """channel_name 必须与注册表同名（单一事实来源）。"""
