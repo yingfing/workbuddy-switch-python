@@ -170,6 +170,60 @@ def _extract_cm(row: Any, extra: Any = None) -> float | None:
     return None
 
 
+# -- 促销/免费标记宽容提取（2027 元旦限时免费活动适配） -------------------------
+# 官方 App（v2.15.0 逆向确认）新增 modelPromotions 促销体系：
+# modelFreeDays / promotion_credits / ModelPromotionKind / isFreeTrial 等
+# 字段决定 App 端「限时免费」标记，与 credit_multiplier 是两套口径。
+# 网关在这里只做事实采集（原样透传），免费与否的最终判定以服务端实际
+# 计费为准——采集到什么就展示什么，绝不猜。
+
+_PROMO_KEY_RE = re.compile(
+    r"promo|free.?trial|isFree|freeDays|freeDaysRemaining|freeUntil",
+    re.IGNORECASE)
+
+
+def _extract_promotion(row: Any, extra: Any = None) -> dict | None:
+    """采集目录行内所有促销相关字段（一层深度，原样透传）。
+
+    命中任一促销键即返回 {字段名: 值} 字典；都没有返回 None。
+    值只保留 JSON 原生类型（bool/数值/字符串），防脏数据污染目录。"""
+    found: dict = {}
+    for src in (row, extra):
+        if not isinstance(src, dict):
+            continue
+        for k, v in src.items():
+            if _PROMO_KEY_RE.search(str(k)):
+                if isinstance(v, (bool, int, float, str)):
+                    if not isinstance(v, bool) and not isinstance(v, str) \
+                            and not (isinstance(v, (int, float)) and abs(v) < 1e9):
+                        continue                 # 荒谬数值不进目录
+                    found.setdefault(str(k), v)
+                elif isinstance(v, dict):
+                    sub = {sk: sv for sk, sv in v.items()
+                           if isinstance(sv, (bool, int, float, str))}
+                    if sub:
+                        found.setdefault(str(k), sub)
+    return found or None
+
+
+def _promo_indicates_free(promo: dict | None) -> bool:
+    """促销字段是否明示免费：布尔 True / kind 含 free / 天数>0 / 值含 free。
+    只做保守判断——认不出的形态一律返回 False（宁显示付费不误报免费）。"""
+    if not promo:
+        return False
+    for k, v in promo.items():
+        if isinstance(v, bool):
+            if v and _PROMO_KEY_RE.search(k):
+                return True
+        elif isinstance(v, str):
+            if re.search(r"\bfree\b|限时免费|免登录费", v, re.IGNORECASE):
+                return True
+        elif isinstance(v, dict):
+            if _promo_indicates_free(v):
+                return True
+    return False
+
+
 # ---------------------------------------------------------------------------
 # 错误分类
 # ---------------------------------------------------------------------------
@@ -1101,6 +1155,15 @@ class WorkBuddyClient:
             cm = _extract_cm(row, allowed_meta.get(mid))   # 官方计费倍率（0 = 限时免费）
             if cm is not None:
                 entry["credit_multiplier"] = cm
+            # 促销/免费标记（modelPromotions 体系）：原样采集透传，
+            # 明示免费且无倍率数据时补 free_promo 标志供展示层用
+            promo = _extract_promotion(row, allowed_meta.get(mid))
+            if promo is not None:
+                entry["promotion"] = promo
+                # 促销明示免费（与倍率无关——活动期服务端按 0 计费）：
+                # 设 free_promo 供展示层拼「限时免费·活动」后缀
+                if _promo_indicates_free(promo):
+                    entry["free_promo"] = True
             # 图片输入标志：正拼法 supportsImages；部分条目用否定拼法
             # disabledMultimodal（dsh-xdpool 实测同义）。只信布尔，都没有
             # 就不写字段——维持「全表支持」的现状结论，不凭空变纯文本
@@ -1116,6 +1179,23 @@ class WorkBuddyClient:
                 entry.update(rs)
             out.append(entry)
         return out
+
+    def _snapshot_catalog(self, route: str, data: Any) -> None:
+        """把原始模型目录 JSON 落盘（~/.wbspy/catalog-snapshot.json）。
+
+        官方目录/促销下发经常静默改版（credit_multiplier 改名挪位、
+        modelPromotions 新增），对着快照一眼看清下发结构，失败静默。"""
+        try:
+            import json as _json
+            from pathlib import Path as _Path
+            home = _Path.home() / ".wbspy"
+            home.mkdir(parents=True, exist_ok=True)
+            snap = {"at": time.time(), "route": route, "data": data}
+            (home / "catalog-snapshot.json").write_text(
+                _json.dumps(snap, ensure_ascii=False)[:8_000_000],
+                encoding="utf-8")
+        except Exception:
+            pass
 
     def models(self) -> list[dict]:
         if not self.doc.token:
@@ -1137,7 +1217,9 @@ class WorkBuddyClient:
                 raise UpstreamError(401, "upstream_auth_expired", "登录凭据已失效。")
             if resp.ok:
                 try:
-                    rows = self._parse_catalog(resp.json())
+                    data = resp.json()
+                    self._snapshot_catalog(route, data)   # 原始目录快照（诊断官方改版/促销下发）
+                    rows = self._parse_catalog(data)
                 except ValueError:
                     rows = []
                 if rows:

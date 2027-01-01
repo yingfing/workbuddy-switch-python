@@ -2,6 +2,23 @@
 
 全部 notable 变更按版本倒序记录。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。
 
+## [0.2.89] — 2027-01-01
+
+### Added
+- **模型促销体系适配（元旦限时免费）**：App v2.15.0 逆向确认官方新增 modelPromotions
+  促销下发（modelFreeDays / promotion_credits / ModelPromotionKind / isFreeTrial），
+  「限时免费」不再只走 credit_multiplier=0 一条路。网关现在：
+  - 目录抓取时宽容采集行内所有促销字段（_PROMO_KEY_RE 命中即收，原样透传）
+  - 促销明示免费（布尔真 / kind 含 free / 文案含 free 或限时免费）→ 模型名拼
+    「（限时免费·活动）」后缀，/v1/models 带 promotion 字段
+  - 判定保守优先：认不出的形态绝不误报免费
+- **目录原始快照**：每次抓模型目录把官方原始 JSON 落盘
+  ~/.wbspy/catalog-snapshot.json——以后官方改版/促销下发一眼看清，不再猜字段
+
+### Changed
+- /v1/models 模型名后缀顺序：倍率 0 →「限时免费」；促销明示免费 →「限时免费·活动」；
+  倍率数值 →「Nx」
+
 ## [0.2.88] — 2026-12-27
 
 ### Added

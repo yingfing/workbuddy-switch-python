@@ -13078,3 +13078,58 @@ class TestAuthExpired(unittest.TestCase):
             summary2 = automation.run_once(doc, log=lambda *_: None, pool=p)
         self.assertIn("skip", summary2)
         self.assertEqual(client.checkin_status.call_count, 1)
+
+
+class TestPromotionExtraction(unittest.TestCase):
+    """modelPromotions 促销体系（2027 元旦限时免费）：宽容采集 + 保守判免费。"""
+
+    def test_extract_promotion_captures_fields(self):
+        from wbspy.upstream import _extract_promotion
+        row = {"model": "hy4flash", "credit_multiplier": 1.0,
+               "promotion": {"kind": "free_trial", "freeDays": 7},
+               "unrelated": "x"}
+        promo = _extract_promotion(row)
+        self.assertIsNotNone(promo)
+        self.assertIn("promotion", promo)
+        self.assertNotIn("unrelated", promo)
+
+    def test_promo_indicates_free_conservative(self):
+        from wbspy.upstream import _promo_indicates_free, _extract_promotion
+        self.assertTrue(_promo_indicates_free(
+            {"isFreeTrial": True}))
+        self.assertTrue(_promo_indicates_free(
+            _extract_promotion({"promotion": {"kind": "free", "freeDays": 3}})))
+        self.assertFalse(_promo_indicates_free({"someText": "hello"}))
+        self.assertFalse(_promo_indicates_free(None))
+        # 认不出 kind 一律保守：不误报免费
+        self.assertFalse(_promo_indicates_free({"promotion": {"kind": "badge"}}))
+
+    def test_catalog_row_with_free_promo_sets_flag(self):
+        from unittest.mock import MagicMock, patch
+        from wbspy.upstream import WorkBuddyClient
+        from wbspy.document import parse_auth
+        doc = MagicMock()
+        doc.token = "t"
+        doc.uid = "p"
+        doc.region = "cn"
+        doc.api = "https://api.codebuddy.cn"
+        doc.origin = "https://www.codebuddy.cn"
+        c = WorkBuddyClient.__new__(WorkBuddyClient)
+        c.doc = doc
+        c.http = MagicMock()
+        resp = MagicMock()
+        resp.ok = True
+        resp.status_code = 200
+        resp.json.return_value = {
+            "data": {"models": [
+                {"id": "hy4flash", "name": "Hy4 Flash",
+                 "creditMultiplier": 1.0,
+                 "promotion": {"kind": "free", "modelFreeDays": 3}},
+            ]},
+        }
+        c.http.get.return_value = resp
+        with patch.object(WorkBuddyClient, "_snapshot_catalog", lambda self, r, d: None):
+            rows = c.models()
+        self.assertEqual(rows[0]["id"], "hy4flash")
+        self.assertEqual(rows[0]["credit_multiplier"], 1.0)
+        self.assertTrue(rows[0].get("free_promo"))

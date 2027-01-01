@@ -1006,6 +1006,8 @@ def create_app(pool: AccountPool, api_key: str = "") -> FastAPI:
                 cm = m.get("credit_multiplier")
                 if isinstance(cm, (int, float)) and not isinstance(cm, bool) and cm == 0:
                     return f"{base}（限时免费）"
+                if m.get("free_promo"):            # 促销体系明示免费（倍率未改）
+                    return f"{base}（限时免费·活动）"
                 if isinstance(cm, (int, float)) and not isinstance(cm, bool):
                     return f"{base} {cm:.2f}x"
                 return base
@@ -1042,6 +1044,8 @@ def create_app(pool: AccountPool, api_key: str = "") -> FastAPI:
                 si = m.get("supports_images")
                 if isinstance(si, bool):
                     out["supports_images"] = si
+                if isinstance(m.get("promotion"), dict):
+                    out["promotion"] = m["promotion"]   # 促销原样透传
                 return out
 
             try:
