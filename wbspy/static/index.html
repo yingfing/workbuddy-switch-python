@@ -267,6 +267,22 @@ th{text-transform:uppercase;font-size:10.5px;letter-spacing:.6px}
 .dashCharts{display:grid;grid-template-columns:2fr 1fr;gap:12px;margin-bottom:16px;
   align-items:stretch}
 @media (max-width:880px){.dashCharts{grid-template-columns:1fr}}
+/* 窄屏（手机 / 远程桌面小窗口）：导航紧凑、卡片减距、表格横滚不挤竖排 */
+@media (max-width:700px){
+  .wrap{padding:0 10px}
+  header{gap:10px;flex-wrap:wrap;margin-bottom:14px}
+  header .logo{width:34px;height:34px;font-size:16px;border-radius:9px}
+  h1{font-size:16px}
+  header .sub{font-size:11px}
+  nav{gap:4px;margin-bottom:12px}
+  nav button{padding:6px 11px;font-size:12.5px}
+  nav .navGroup .navMenu{min-width:104px}
+  .card{padding:12px;border-radius:10px;overflow-x:auto}
+  .card table{min-width:480px}
+  th,td{font-size:12px;padding:6px 8px}
+  .pill{font-size:11px}
+  .healthBanner{padding:10px}
+}
 #dashUsageChart svg,#dashDonut svg{display:block;max-width:100%}
 .dashLegend{display:flex;flex-direction:column;gap:6px;margin-top:10px;font-size:12px}
 .dashLegend .li{display:flex;align-items:center;gap:8px;color:var(--dim)}
@@ -1535,9 +1551,10 @@ async function loadAccounts() {
     <td>${a.auth_expired ? '<span style="color:var(--bad)">✗</span>' : (a.api_ready ? '✓' : '—')}</td>
     <td id="${qid(a.uid)}">${cred}</td>
     <td>${(() => {
-      // 云端授权仅 workbuddy 渠道支持（官方会话 azp=console 通道）；其他渠道无从谈起
-      const wb = (a.channel_id || '').startsWith('workbuddy');
-      if (!wb) return '<span style="color:var(--dim)">—</span>';
+      // 云端授权仅 WorkBuddy 国内版（buddy 渠道，端点 workbuddy.cn）支持；
+      // 国际版端点没有 /v2/plugin/login 授权链路，如实显示暂不支持
+      const wb = (a.channel_id || '').startsWith('buddy');
+      if (!wb) return `<span style="color:var(--dim)" title="该渠道暂不支持云端授权">—</span>`;
       return a.console_ready
         ? '<span class="tag" style="color:var(--ok,#2a9d5c)">云端✓</span>'
         : `<button class="btn sm ghost" title="官方会话只读权限（短信验证换 console token，28 天自动续期）；不授权不影响聊天推理" onclick="cloudAuth('${a.uid}','${a.label}')">云端授权</button>`;

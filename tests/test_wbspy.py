@@ -13247,3 +13247,46 @@ class TestDohMerge(unittest.TestCase):
         hosts = {h for _, h in U.DOH_SERVERS}
         self.assertGreaterEqual(len(hosts), 3)
         self.assertIn("dns.pub", hosts)
+
+
+class TestCloudAuthRegion(unittest.TestCase):
+    """云端授权仅 WorkBuddy 国内版：接口层拒绝其他渠道；origin 按地区。"""
+
+    def _app(self, docs):
+        from unittest.mock import patch
+        import wbspy.webui as W
+        from wbspy.pool import AccountPool
+        p = patch.object(W, "load_accounts", return_value=docs)
+        p.start()
+        self.addCleanup(p.stop)
+        return W.create_web_app(AccountPool([]), api_key="")
+
+    def _intl(self):
+        from wbspy.document import Document
+        return Document(raw={}, uid="u-gl", domain="www.workbuddy.ai")
+
+    def test_exchange_rejects_intl(self):
+        """国际版 uid 换票 → 400 暂不支持（不再静默落国内端点）。"""
+        from fastapi.testclient import TestClient
+        app = self._app([self._intl()])
+        c = TestClient(app)
+        r = c.post("/api/cloud/sms/exchange", json={
+            "uid": "u-gl", "phone": "13800000000", "code": "1234"})
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("暂不支持", r.json()["detail"])
+
+    def test_send_rejects_intl_with_uid(self):
+        from fastapi.testclient import TestClient
+        app = self._app([self._intl()])
+        c = TestClient(app)
+        r = c.post("/api/cloud/sms/send", json={"uid": "u-gl",
+                                                "phone": "13800000000"})
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("暂不支持", r.json()["detail"])
+
+    def test_origin_region(self):
+        from wbspy.document import workbuddy_origin
+        self.assertEqual(workbuddy_origin("www.workbuddy.ai"),
+                         "https://www.workbuddy.ai")
+        self.assertEqual(workbuddy_origin("www.codebuddy.cn"),
+                         "https://www.workbuddy.cn")

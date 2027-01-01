@@ -518,24 +518,39 @@ def create_web_app(pool: AccountPool, api_key: str = "", port: int | None = None
     # -- 云端会话授权（azp=console token，短信验证码换取） ---------------------
 
     def _workbuddy_doc(uid: str):
-        """按 uid 找 workbuddy 泳道账号（云端会话 CRUD 只在国渠泳道）。"""
+        """按 uid 找 WorkBuddy 国内版账号（云端授权/官方会话仅 buddy 泳道）。
+
+        国际版（workbuddy 渠道，端点 workbuddy.ai）没有 /v2/plugin/login
+        授权链路，一律拒绝——面板按钮已隐藏，这里是接口层兜底。"""
         for d in load_accounts():
             if d.uid == uid and (d.channel_id or "").startswith("buddy"):
                 return d
-        for d in load_accounts():                 # 兜底：不限渠道（global 同端点）
-            if d.uid == uid:
-                return d
         return None
+
+    def _doc_origin(doc) -> str:
+        """云端授权/官方会话按账号地区取产品域（国内 workbuddy.cn）。"""
+        from .document import workbuddy_origin
+        try:
+            return workbuddy_origin(getattr(doc, "domain", None))
+        except ValueError:
+            from .cloud_sessions import DEFAULT_ORIGIN
+            return DEFAULT_ORIGIN
 
     @app.post("/api/cloud/sms/send")
     async def cloud_sms_send(request: Request):
         from .cloud_sessions import send_sms
+        from .store import load_accounts
         body = await request.json()
         phone = str((body or {}).get("phone") or "").strip()
+        uid = str((body or {}).get("uid") or "").strip()
         if not phone:
             raise HTTPException(400, "缺少手机号")
+        doc = _workbuddy_doc(uid) if uid else None
+        if uid and doc is None:
+            raise HTTPException(400, "该渠道暂不支持云端授权（仅 WorkBuddy 国内版）")
+        origin = _doc_origin(doc) if doc else None
         try:
-            data = send_sms(phone)
+            data = send_sms(phone, origin=origin) if origin else send_sms(phone)
         except Exception as exc:
             raise HTTPException(502, str(exc))
         _log(f"云端授权：验证码已下发 {phone[:3]}****{phone[-4:]}"
@@ -552,11 +567,11 @@ def create_web_app(pool: AccountPool, api_key: str = "", port: int | None = None
         code = str((body or {}).get("code") or "").strip()
         doc = _workbuddy_doc(uid)
         if doc is None:
-            raise HTTPException(404, "账号不存在")
+            raise HTTPException(400, "该渠道暂不支持云端授权（仅 WorkBuddy 国内版）")
         if not (phone and code):
             raise HTTPException(400, "缺少手机号或验证码")
         try:
-            fields = exchange_sms_token(phone, code)
+            fields = exchange_sms_token(phone, code, origin=_doc_origin(doc))
         except Exception as exc:
             raise HTTPException(502, str(exc))
         apply_console_fields(doc, fields)
@@ -572,7 +587,7 @@ def create_web_app(pool: AccountPool, api_key: str = "", port: int | None = None
         from .cloud_sessions import CloudConversations, _console_fields
         for d in pool.documents.values():
             if _console_fields(d)[0]:
-                return CloudConversations(doc=d)
+                return CloudConversations(doc=d, origin=_doc_origin(d))
         return None
 
     def _cloud_conv_ids() -> list[str]:

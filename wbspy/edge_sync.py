@@ -483,7 +483,13 @@ def make_default_handlers(pool, log: Callable[[str], None] = print,
         from .cloud_sessions import CloudConversations, _console_fields
         for d in pool.documents.values():
             if _console_fields(d)[0]:
-                return CloudConversations(doc=d)
+                from .document import workbuddy_origin
+                try:
+                    origin = workbuddy_origin(getattr(d, "domain", None))
+                except ValueError:
+                    origin = None
+                return (CloudConversations(doc=d, origin=origin)
+                        if origin else CloudConversations(doc=d))
         return None
 
     def conversations_get(cmd: dict) -> dict:
