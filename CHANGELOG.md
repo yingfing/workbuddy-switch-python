@@ -2,6 +2,16 @@
 
 全部 notable 变更按版本倒序记录。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。
 
+## [0.2.90] — 2027-01-01
+
+### Added
+- **计量价格源对齐 App（v2.15.0 逆向结论）**：App 模型选择器的积分消耗不走
+  目录倍率字段，而是 /billing/meter/* 计量表（cloudConversationCreditVisible）。
+  网关现在目录抓取后补拉 /v2/billing/meter/get（回落 /v2/billing/area/get），
+  泛提取每模型数值价格（creditMultiplier/unitPrice/price/credit/credits/points），
+  只对目录已知模型 id 补缺，不动目录已有倍率；0 值照旧显示「限时免费」。
+  计量表原始响应同样落快照，官方计费下发结构直接可查。
+
 ## [0.2.89] — 2027-01-01
 
 ### Added

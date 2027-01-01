@@ -1197,6 +1197,47 @@ class WorkBuddyClient:
         except Exception:
             pass
 
+    def _fetch_meter_prices(self) -> dict[str, float]:
+        """App 同款计量价格源：客户端模型选择器的积分消耗来自 /billing/meter/*
+        下发的计量表（cloudConversationCreditVisible），而不是目录倍率字段。
+        这里对齐 App 行为：抓计量表，泛提取每模型数值价格。失败静默返回空。"""
+        for route in ("/v2/billing/meter/get", "/v2/billing/area/get"):
+            try:
+                resp = self.http.get(
+                    f"{self.doc.api}{route}", headers=self._catalog_headers(),
+                    timeout=TIMEOUT, allow_redirects=False)
+            except Exception:
+                continue
+            if not resp.ok:
+                continue
+            try:
+                data = resp.json()
+            except ValueError:
+                continue
+            self._snapshot_catalog(route, data)     # 计量表快照（诊断官方计费下发）
+            out: dict[str, float] = {}
+
+            def _walk(node: Any) -> None:
+                if isinstance(node, dict):
+                    mid = node.get("model") or node.get("modelId") or node.get("id")
+                    if isinstance(mid, str) and mid:
+                        for k in ("creditMultiplier", "credit_multiplier", "unitPrice",
+                                  "price", "credit", "credits", "points"):
+                            v = node.get(k)
+                            if isinstance(v, (int, float)) and not isinstance(v, bool):
+                                out.setdefault(mid, float(v))
+                                break
+                    for v in node.values():
+                        _walk(v)
+                elif isinstance(node, list):
+                    for v in node:
+                        _walk(v)
+
+            _walk(data)
+            if out:
+                return out
+        return {}
+
     def models(self) -> list[dict]:
         if not self.doc.token:
             raise UpstreamError(401, "credential_required", "请先完成网页登录授权。")
@@ -1223,6 +1264,12 @@ class WorkBuddyClient:
                 except ValueError:
                     rows = []
                 if rows:
+                    # App 同款：目录没有倍率字段时，用计量表价格补齐
+                    # （App 模型选择器的积分消耗走 /billing/meter/* 计量表）
+                    meter = self._fetch_meter_prices()
+                    for e in rows:
+                        if "credit_multiplier" not in e and e["id"] in meter:
+                            e["credit_multiplier"] = meter[e["id"]]
                     return rows
         raise UpstreamError(502, "upstream_error",
                             f"模型目录暂不可用（HTTP {last_status}）。")

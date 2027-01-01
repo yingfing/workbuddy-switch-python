@@ -13133,3 +13133,53 @@ class TestPromotionExtraction(unittest.TestCase):
         self.assertEqual(rows[0]["id"], "hy4flash")
         self.assertEqual(rows[0]["credit_multiplier"], 1.0)
         self.assertTrue(rows[0].get("free_promo"))
+
+
+
+
+def patch_builtins():
+    from unittest.mock import patch
+    return patch("wbspy.upstream.WorkBuddyClient._snapshot_catalog", lambda self, r, d: None)
+
+class TestMeterPriceMerge(unittest.TestCase):
+    """App 同款计量价格源：目录缺倍率时用 /billing/meter/* 计量表补齐。"""
+
+    def _client(self, catalog_rows, meter_payload):
+        from unittest.mock import MagicMock
+        from wbspy.upstream import WorkBuddyClient
+        doc = MagicMock()
+        doc.token = "t"
+        doc.uid = "p"
+        doc.region = "cn"
+        doc.api = "https://api.codebuddy.cn"
+        doc.origin = "https://www.codebuddy.cn"
+        c = WorkBuddyClient.__new__(WorkBuddyClient)
+        c.doc = doc
+        c.http = MagicMock()
+
+        def get(url, **kw):
+            r = MagicMock()
+            r.ok = True
+            r.status_code = 200
+            r.json.return_value = (meter_payload if "/billing/meter/" in url
+                                   else {"data": {"models": catalog_rows}})
+            return r
+        c.http.get.side_effect = get
+        return c
+
+    def test_meter_price_fills_missing_multiplier(self):
+        with patch_builtins():
+            c = self._client(
+                [{"id": "m1", "name": "M1"}, {"id": "m2", "name": "M2", "creditMultiplier": 2.0}],
+                {"data": {"meters": [{"modelId": "m1", "creditMultiplier": 0.5}]}})
+            rows = c.models()
+        self.assertEqual(rows[0]["credit_multiplier"], 0.5)
+        self.assertEqual(rows[1]["credit_multiplier"], 2.0)   # 目录已有，不动
+
+    def test_meter_zero_means_free_display(self):
+        with patch_builtins():
+            c = self._client(
+                [{"id": "m1", "name": "M1"}],
+                {"data": {"meters": [{"modelId": "m1", "creditMultiplier": 0}]}})
+            rows = c.models()
+        self.assertEqual(rows[0]["credit_multiplier"], 0)
