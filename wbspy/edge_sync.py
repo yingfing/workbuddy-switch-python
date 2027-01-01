@@ -883,6 +883,15 @@ class MobileGateway:
             except (MobileGatewayError, WsError) as exc:
                 # 订阅被拒不致命：官方聊天旁路观察降级关闭，指令通道照常
                 self.log(f"[mobile] convmsg 通道订阅失败（忽略）：{exc}")
+            # 会话指令通道：手机派任务/选模型等 wb:* 指令经此下发
+            # （桌面端同款订阅，漏订 = 手机端「正在思考」永远无回音）
+            convs_channel = f"user:{doc.uid}:conversations"
+            convs_token = (cred.get("subscriptionTokens") or {}).get(convs_channel)
+            try:
+                ws.subscribe(convs_channel, token=convs_token or "")
+                self.log(f"[mobile] 已订阅会话指令通道 {convs_channel}")
+            except (MobileGatewayError, WsError) as exc:
+                self.log(f"[mobile] conversations 通道订阅失败（忽略）：{exc}")
             ws.publish(devices_channel, self._heartbeat_payload(dev))
             self._account_status(doc.uid, connected=True,
                                  connected_at=time.time(), last_error="")
