@@ -2,6 +2,20 @@
 
 全部 notable 变更按版本倒序记录。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。
 
+## [0.2.91] — 2027-01-01
+
+### Added
+- **模型厂商家族分类**：/v1/models 每行新增 family 字段（混元/DeepSeek/Claude/
+  智谱/月之暗面/MiniMax/OpenAI/Google/xAI/通义/豆包…，对齐 App 图标目录 brands），
+  面板「我的模型」按家族折叠分组展示，限时免费的组置顶，搜索命中自动展开。
+
+### Removed
+- **模型容灾组（fallback_groups）**：按用户裁决移除——从未实际使用。
+  gateway._fb_groups/_try_fallback、设置页容灾组 UI、/api/settings 的读写、
+  相关测试全部删除；「聚合渠道未收录 → 池内同关键词兜底」的独立救援链路保留。
+- **「我的模型」渠道前缀折叠分组**：workbuddy/cline/qoder/zcode 四个折叠区
+  替换为厂商家族分组（渠道信息保留在行内「渠道」列）。
+
 ## [0.2.90] — 2027-01-01
 
 ### Added

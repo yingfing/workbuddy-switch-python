@@ -388,32 +388,9 @@ th{text-transform:uppercase;font-size:10.5px;letter-spacing:.6px}
       <input id="mymSearch" class="inp" style="max-width:320px;margin-bottom:8px"
              placeholder="🔍 搜模型名或 ID（如 hy3 / claude / gemini）" oninput="_mymRender()">
       <details open id="mymWbBox" style="margin-bottom:4px">
-        <summary><b data-i18n="k9fc2d8">账号池（WorkBuddy 系，模型 ID 带 <code>workbuddy:</code> 前缀）</b>
+        <summary><b data-i18n="k9fc2d8">按厂商家族分组（限时免费置顶）</b>
           <span class="tag" id="mymWbCount">—</span></summary>
-        <table id="mymTable"><thead><tr>
-          <th data-i18n="t373556">调用 ID</th><th data-i18n="td7ec2d">名称</th><th data-i18n="t8ece96">倍率 / 价格</th><th data-i18n="t503143">可用账号</th>
-        </tr></thead><tbody id="mymTbody"></tbody></table>
-      </details>
-      <details style="margin-top:12px" id="mymClineBox">
-        <summary><b data-i18n="k413132">Cline 渠道（国际，模型 ID 带 <code>cline:</code> 前缀）</b>
-          <span class="tag" id="mymClineCount">—</span></summary>
-        <table><thead><tr>
-          <th data-i18n="t373556">调用 ID</th><th data-i18n="td7ec2d">名称</th><th data-i18n="t8ece96">倍率 / 价格</th><th data-i18n="t503143">可用账号</th>
-        </tr></thead><tbody id="mymClineTbody"></tbody></table>
-      </details>
-      <details style="margin-top:12px" id="mymQoderBox" hidden>
-        <summary><b data-i18n="k310eab">Qoder 渠道（模型 ID 带 <code>qoder:</code> 前缀，wasm 加密推理）</b>
-          <span class="tag" id="mymQoderCount">—</span></summary>
-        <table><thead><tr>
-          <th data-i18n="t373556">调用 ID</th><th data-i18n="td7ec2d">名称</th><th data-i18n="t8ece96">倍率 / 价格</th><th data-i18n="t503143">可用账号</th>
-        </tr></thead><tbody id="mymQoderTbody"></tbody></table>
-      </details>
-      <details style="margin-top:12px" id="mymZcodeBox" hidden>
-        <summary><b data-i18n="k2a003c">ZCode 智谱 GLM 渠道（模型 ID 带 <code>zcode:</code> 前缀）</b>
-          <span class="tag" id="mymZcodeCount">—</span></summary>
-        <table><thead><tr>
-          <th data-i18n="t373556">调用 ID</th><th data-i18n="td7ec2d">名称</th><th data-i18n="t8ece96">倍率 / 价格</th><th data-i18n="t503143">可用账号</th>
-        </tr></thead><tbody id="mymZcodeTbody"></tbody></table>
+        <div id="mymTbody"></div>
       </details>
       <div class="empty" id="mymEmpty" hidden data-i18n="k29760e">账号池为空或目录未就绪 —— 先去「登录」页添加账号</div>
       <h2 style="margin-top:16px" data-i18n="t94dc15">逐账号明细</h2>
@@ -580,23 +557,7 @@ th{text-transform:uppercase;font-size:10.5px;letter-spacing:.6px}
         <span class="qmark" data-tip="识图开关：开启后 WorkBuddy 泳道模型在目录里声明视觉能力（<code>input: [&quot;text&quot;,&quot;image&quot;]</code>），客户端可传图，图片原样发往上游；关闭后图片在网关被剥成文字占位，上游零图片流量。立即生效。" tabindex="0">?</span>
       </div>
 
-      <div class="gwSec">
-        <div class="gwTitle" data-i18n="tf0b2f1">模型容灾组（备灾降级） <span class="tag" id="fbCount">—</span></div>
-        <div id="fbList" style="display:flex;flex-direction:column;gap:6px;margin-bottom:8px"></div>
-        <div class="row" style="flex-wrap:wrap;gap:6px;align-items:center">
-          <button class="btn sm ghost" onclick="fbAdd()" data-i18n="t568c53">+ 添加组</button>
-          <span class="tag" data-i18n="k9f701a">快捷添加：</span>
-          <button class="btn sm ghost" onclick="fbQuick('DeepSeek 组','deepseek')">DeepSeek</button>
-          <button class="btn sm ghost" onclick="fbQuick('Kimi 组','kimi')">Kimi</button>
-          <button class="btn sm ghost" onclick="fbQuick('GPT 组','gpt')">GPT</button>
-          <button class="btn sm ghost" onclick="fbQuick('Gemini 组','gemini')">Gemini</button>
-          <button class="btn sm ghost" onclick="fbQuick('Grok 组','grok')">Grok</button>
-          <button class="btn sm" id="fbSaveBtn" onclick="fbSave(this)" hidden data-i18n="t324feb">保存容灾组</button>
-        </div>
-        <span class="qmark" data-tip="容灾备灾：按关键词圈一组互为备胎的模型（如关键词 <code>deepseek</code> 圈出目录里所有 DeepSeek 系模型）。调用的模型整体挂掉（上游封控 403、额度尽、全冷却、cline 泳道无账号）时，网关自动降级组内其他可用模型继续服务——同泳道优先、名字最像的优先，最多试 3 个；账号池也全挂时落到已配 Key 的聚合渠道同关键词模型。响应头 <code>X-Wbspy-Fallback</code> 如实标注「请求模型 → 实际模型」。立即生效。" tabindex="0">?</span>
-      </div>
-
-      <div class="gwSec">
+<div class="gwSec">
         <div class="gwTitle" data-i18n="tade157">服务端口 <span class="tag" id="gwPortNow">—</span></div>
         <div class="row">
           <input id="gwPortInput" placeholder="新端口（1-65535，重启后生效）" style="flex:1">
@@ -2020,40 +1981,63 @@ function _regionText(a) {
   return a.region === 'global' ? t("tb2b7bf") : t("tfb773e");
 }
 
+function _mymFamily(mid, name) {
+  // 厂商家族推断（与网关 _FAMILY_RULES 同步；前端独立实现避免跨端依赖）
+  const s = `${mid} ${name}`.toLowerCase();
+  const rules = [
+    [["hy1","hy2","hy3","hy4","hy5","hunyuan"],"混元"],
+    [["glm","chatglm","zcode"],"智谱"],
+    [["deepseek","dsk"],"DeepSeek"],
+    [["kimi","moonshot"],"月之暗面"],
+    [["minimax","abab"],"MiniMax"],
+    [["claude","anthropic"],"Claude"],
+    [["gpt","chatgpt","davinci"],"OpenAI"],
+    [["gemini","gemma"],"Google"],
+    [["grok"],"xAI"],
+    [["qwen","qwq","tongyi"],"通义"],
+    [["doubao"],"豆包"],
+    [["llama"],"Meta"],
+    [["mistral","mixtral"],"Mistral"],
+    [["ernie","wenxin"],"文心"],
+    [["step"],"阶跃星辰"],
+    [["spark","xinghuo"],"讯飞星火"],
+    [["seed"],"字节 Seed"],
+    [["coder","code"],"代码"]];
+  for (const [kws, fam] of rules) if (kws.some(k => s.includes(k))) return fam;
+  return "其他";
+}
+
 function _mymRender() {
   const q = ($('#mymSearch').value || '').trim().toLowerCase();
   const match = m => !q || m.id.toLowerCase().includes(q) || String(m.name || '').toLowerCase().includes(q);
-  const cell = m => {
+  const row = m => {
     const cm = m.cm === 0 ? '<span style="color:var(--bad);font-weight:600">限时免费</span>'
       : (typeof m.cm === 'number' ? m.cm + 'x'
         : (m.ip != null ? `<span title=t("k586288")>$${m.ip} <span style="opacity:.5">in</span> / $${m.op} <span style="opacity:.5">out</span></span>` : '—'));
     return `<tr><td><code>${m.id}</code></td><td>${m.name}</td>
-      <td>${cm}</td><td>${m.n} / ${_mymLaneOk[m.lane] || 0}</td></tr>`;
+      <td>${cm}</td><td>${m.lane}</td><td>${m.n} / ${_mymLaneOk[m.lane] || 0}</td></tr>`;
   };
-  const byLane = {workbuddy: [], cline: [], qoder: [], zcode: []};
-  for (const m of _mymRows) if (match(m)) byLane[m.lane].push(m);
-  const count = lane => q
-    ? `${byLane[lane].length} / ${_mymRows.filter(m => m.lane === lane).length} 条匹配`
-    : `${byLane[lane].length} 个`;
   $('#mymEmpty').hidden = _mymRows.length > 0;
-  $('#mymWbBox').style.display = byLane.workbuddy.length ? '' : 'none';
-  $('#mymWbCount').textContent = count('workbuddy');
-  $('#mymTbody').innerHTML = byLane.workbuddy.map(cell).join('');
-  $('#mymClineBox').style.display = _mymRows.some(m => m.lane === 'cline') ? '' : 'none';
-  $('#mymClineCount').textContent = count('cline');
-  $('#mymClineTbody').innerHTML = byLane.cline.map(cell).join('');
-  $('#mymQoderBox').hidden = !_mymRows.some(m => m.lane === 'qoder');
-  $('#mymQoderCount').textContent = count('qoder');
-  $('#mymQoderTbody').innerHTML = byLane.qoder.map(cell).join('');
-  $('#mymZcodeBox').hidden = !_mymRows.some(m => m.lane === 'zcode');
-  $('#mymZcodeCount').textContent = count('zcode');
-  $('#mymZcodeTbody').innerHTML = byLane.zcode.map(cell).join('');
-  if (q) {   // 搜索命中时自动展开对应分组
-    $('#mymWbBox').open = byLane.workbuddy.length > 0;
-    $('#mymClineBox').open = byLane.cline.length > 0;
-    $('#mymQoderBox').open = byLane.qoder.length > 0;
-    $('#mymZcodeBox').open = byLane.zcode.length > 0;
+  const rows = _mymRows.filter(match);
+  // 分组：厂商家族；组间排序——含限时免费的组置顶，其余按字母序
+  const groups = {};
+  for (const m of rows) {
+    const fam = _mymFamily(m.id, m.name);
+    (groups[fam] || (groups[fam] = [])).push(m);
   }
+  const fams = Object.keys(groups).sort((a, b) => {
+    const fa = groups[a].some(m => m.cm === 0), fb = groups[b].some(m => m.cm === 0);
+    return (fa === fb) ? a.localeCompare(b) : (fa ? -1 : 1);
+  });
+  $('#mymWbCount').textContent = q ? `${rows.length} / ${_mymRows.length} 条匹配` : `${rows.length} 个`;
+  $('#mymTbody').innerHTML = fams.map(fam => `
+    <details ${fams.length === 1 || q ? 'open' : ''} style="margin:6px 0">
+      <summary><b>${fam}</b> <span class="tag">${groups[fam].length} 个</span></summary>
+      <table><thead><tr>
+        <th>调用 ID</th><th>名称</th><th>倍率 / 价格</th><th>渠道</th><th>可用账号</th>
+      </tr></thead><tbody>${groups[fam].map(row).join('')}</tbody></table>
+    </details>`).join('')
+    || '<div class="empty" style="padding:6px">无匹配模型</div>';
 }
 
 async function loadChannelKeys() {
@@ -2163,8 +2147,6 @@ async function loadGateway() {
   paintGwSwitch();
   paintAggSwitch();
   paintVisSwitch();
-  gwState.fbGroups = gs.data.fallback_groups || [];
-  renderFbGroups();
   const m = await api('/api/models');
   const list = m.data || [];
   $('#modelEmpty').hidden = list.length > 0;
@@ -2237,67 +2219,6 @@ function paintVisSwitch() {
   const b = $('#visSwitch');
   b.textContent = gwState.vision ? t("ke59488") : t("kf2832c");
   b.style.color = gwState.vision ? 'var(--ok)' : 'var(--bad)';
-}
-
-// -- 模型容灾组：关键词圈备胎池，模型整体挂掉时自动降级（v0.2.55）--
-let fbDraft = null;   // null=未编辑（显示已保存组），否则为编辑中的 [{name,keyword}]
-function renderFbGroups() {
-  const saved = gwState.fbGroups || [];
-  const rows = fbDraft ?? saved;
-  $('#fbCount').textContent = saved.length
-    ? `${saved.length} 组 · ${saved.reduce((n, g) => n + (g.count || 0), 0)} 个备胎模型`
-    : t("kce4f37");
-  const box = $('#fbList');
-  box.innerHTML = rows.length ? rows.map((g, i) => `
-    <div class="row" style="gap:6px;align-items:center">
-      <input placeholder=t("k3d43cb") value="${(g.name || '').replace(/"/g, '&quot;')}"
-             style="width:36%" oninput="fbEdit(${i},'name',this.value)">
-      <input placeholder=t("k1fd46d") value="${(g.keyword || '').replace(/"/g, '&quot;')}"
-             style="flex:1" oninput="fbEdit(${i},'keyword',this.value)">
-      <span class="tag">${(fbDraft ? null : g.count) ?? '…'} 个匹配</span>
-      <button class="btn sm ghost" onclick="fbDel(${i})">✕</button>
-    </div>`).join('')
-    : '<div class="empty" style="padding:6px">还没有容灾组——模型整体挂掉时客户端会直接收到错误。用快捷按钮一键添加。</div>';
-  $('#fbSaveBtn').hidden = fbDraft === null;
-}
-function fbEdit(i, k, v) {
-  fbDraft = fbDraft ?? (gwState.fbGroups || []).map(g => ({name: g.name, keyword: g.keyword}));
-  if (fbDraft[i]) fbDraft[i][k] = v;
-}
-function fbAdd() {
-  fbDraft = fbDraft ?? (gwState.fbGroups || []).map(g => ({name: g.name, keyword: g.keyword}));
-  fbDraft.push({name: '', keyword: ''});
-  renderFbGroups();
-}
-function fbQuick(name, kw) {
-  fbDraft = fbDraft ?? (gwState.fbGroups || []).map(g => ({name: g.name, keyword: g.keyword}));
-  if (fbDraft.some(g => g.keyword === kw)) { toast(`已有「${kw}」关键词的组`, false); return; }
-  fbDraft.push({name, keyword: kw});
-  renderFbGroups();
-}
-function fbDel(i) {
-  fbDraft = fbDraft ?? (gwState.fbGroups || []).map(g => ({name: g.name, keyword: g.keyword}));
-  fbDraft.splice(i, 1);
-  renderFbGroups();
-}
-async function fbSave(btn) {
-  const groups = (fbDraft || []).filter(g => (g.keyword || '').trim());
-  if (!groups.length) { toast(t("ke764f9"), false); return; }
-  btn.disabled = true;
-  const r = await api('/api/settings/gateway', {
-    method: 'POST', headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify({fallback_groups: groups})});
-  btn.disabled = false;
-  if (!r.ok) return toast(r.error, false);
-  fbDraft = null;
-  gwState.fbGroups = r.data.fallback_groups_rows || r.data.fallback_groups || [];
-  await loadGwStateRefreshFb();
-  toast(`容灾组已保存（${groups.length} 组）——模型挂了自动降级组内备胎`, true);
-}
-async function loadGwStateRefreshFb() {
-  const gs = await api('/api/settings/gateway');
-  gwState.fbGroups = gs.data.fallback_groups || [];
-  renderFbGroups();
 }
 
 async function visSwitchToggle() {
