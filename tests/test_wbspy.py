@@ -13215,3 +13215,35 @@ class TestDownloadProgress(unittest.TestCase):
                 with self.assertRaises(RuntimeError):
                     U._download_tarball("main", dest)
             self.assertFalse(dest.exists())
+
+
+class TestDohMerge(unittest.TestCase):
+    """DoH 多服务并发合并：不再单点成功即 break。"""
+
+    def test_merge_all_doh_results(self):
+        """多个 DoH 都出 IP → 合并去重；只出 1 个 IP 的单点场景被兜住。"""
+        from unittest.mock import patch
+        import wbspy.update as U
+        with patch.object(U, "_load_best_ip", return_value={}), \
+             patch.object(U, "_doh_resolve",
+                          side_effect=lambda ip, host, name:
+                          ["140.82.112.6"] if host == "dns.alidns.com" else
+                          (["20.205.243.168", "140.82.112.6"]
+                           if host == "dns.pub" else [])), \
+             patch.object(U, "_probe_delay", return_value=None):
+            cands = U._candidate_ips()
+        ips = [ip for ip, _ in cands]
+        # 两个解析方的结果合并、去重，而不是只拿第一个成功的
+        self.assertIn("140.82.112.6", ips)
+        self.assertIn("20.205.243.168", ips)
+        self.assertEqual(ips.count("140.82.112.6"), 1)
+        labels = {label for _, label in cands}
+        self.assertTrue(any("dns.alidns.com" in l for l in labels))
+        self.assertTrue(any("dns.pub" in l for l in labels))
+
+    def test_doh_table_has_multiple_vendors(self):
+        """DoH 服务表 ≥3 家厂商：防单点 geo 解析。"""
+        import wbspy.update as U
+        hosts = {h for _, h in U.DOH_SERVERS}
+        self.assertGreaterEqual(len(hosts), 3)
+        self.assertIn("dns.pub", hosts)

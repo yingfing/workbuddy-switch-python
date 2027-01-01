@@ -56,9 +56,21 @@ MAIN_PATH = f"/repos/{REPO}/commits/main"
 GITHUB_API_HOST = "api.github.com"
 # GitHub 官方地址段兜底表（会过期，但 DoH 通常已解决；api 子域常见为 140.82.1xx.6 / 20.205.243.16x）
 FALLBACK_IPS = ["140.82.112.6", "140.82.113.6", "140.82.114.6",
-                "20.205.243.168", "20.205.243.166"]
+                "20.205.243.168", "20.205.243.166",
+                "140.82.116.6", "140.82.118.6", "140.82.121.6",
+                "20.27.177.113", "20.200.245.247"]  # 新加坡/日本等geo段兜底
 # DoH 解析服务：国内可达的放前面（(ip, sni/host)）
-DOH_SERVERS = [("223.5.5.5", "dns.alidns.com"), ("8.8.8.8", "dns.google")]
+DOH_SERVERS = [
+    # 国内多厂商 geo 解析，GitHub 对不同解析方返回不同 IP 段——
+    # 全查一遍合并去重，比单解析方多一倍以上的候选
+    ("223.5.5.5", "dns.alidns.com"),
+    ("223.6.6.6", "dns.alidns.com"),
+    ("1.12.12.12", "dns.pub"),
+    ("120.53.53.53", "dns.pub"),
+    ("8.8.8.8", "dns.google"),
+    ("8.8.4.4", "dns.google"),
+    ("1.1.1.1", "cloudflare-dns.com"),
+]
 
 STAGGER_SEC = 1.5          # 每个 IP 之间错开，避免连发
 TIMEOUT = 6.0
@@ -174,15 +186,16 @@ def _candidate_ips(path_probe: str = "", host: str = GITHUB_API_HOST,
             print(f"  · 上次优选缓存：{best['ip']}（优先参测）", flush=True)
     for server_ip, server_host in DOH_SERVERS:
         if verbose:
-            print(f"  · 正在通过 DoH {server_host}（{server_ip}）解析 {host} ……", flush=True)
+            print(f"  · DoH {server_host}（{server_ip}）解析 {host} ……", flush=True)
         ips = _doh_resolve(server_ip, server_host, host)
         if ips:
             add(ips, f"DoH {server_host}")
             if verbose:
-                print(f"    ✓ 解析到 {len(ips)} 个 IP：{', '.join(ips[:4])}", flush=True)
-            break                                      # 一个 DoH 成功即够
-        if verbose:
+                print(f"    ✓ {len(ips)} 个：{', '.join(ips[:4])}", flush=True)
+        elif verbose:
             print("    ✗ 解析失败，换下一个 DoH 服务", flush=True)
+    # 不再「一个成功即 break」：不同 DoH 的 geo 解析返回不同 GitHub IP，
+    # 全查合并才能凑够候选池（单点解析只给 1 个 IP 时极易全军覆没）
     add(list(FALLBACK_IPS), "内置优选")
     if verbose:
         print(f"  · 内置优选表补充 {len(FALLBACK_IPS)} 个兜底 IP", flush=True)
