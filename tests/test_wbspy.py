@@ -13265,21 +13265,31 @@ class TestCloudAuthRegion(unittest.TestCase):
         from wbspy.document import Document
         return Document(raw={}, uid="u-gl", domain="www.workbuddy.ai")
 
-    def test_exchange_rejects_intl(self):
-        """国际版 uid 换票 → 400 暂不支持（不再静默落国内端点）。"""
+    def test_exchange_intl_region_origin(self):
+        """国际版 uid 换票 → 放行且 origin 路由到 workbuddy.ai。"""
         from fastapi.testclient import TestClient
+        from unittest.mock import patch
+        import wbspy.cloud_sessions as CS
+        captured = {}
+        def fake_exchange(phone, code, origin=None, **kw):
+            captured["origin"] = origin
+            return {"consoleToken": "t", "consoleExpiresAt": 99}
         app = self._app([self._intl()])
         c = TestClient(app)
-        r = c.post("/api/cloud/sms/exchange", json={
-            "uid": "u-gl", "phone": "13800000000", "code": "1234"})
-        self.assertEqual(r.status_code, 400)
-        self.assertIn("暂不支持", r.json()["detail"])
+        with patch.object(CS, "exchange_sms_token", side_effect=fake_exchange):
+            r = c.post("/api/cloud/sms/exchange", json={
+                "uid": "u-gl", "phone": "13800000000", "code": "1234"})
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(captured["origin"], "https://www.workbuddy.ai")
 
-    def test_send_rejects_intl_with_uid(self):
+    def test_send_rejects_non_workbuddy(self):
+        """Cline 等其他渠道 → 400 暂不支持。"""
         from fastapi.testclient import TestClient
-        app = self._app([self._intl()])
+        from wbspy.document import Document
+        doc = Document(raw={}, uid="u-cl", domain="api.cline.bot")
+        app = self._app([doc])
         c = TestClient(app)
-        r = c.post("/api/cloud/sms/send", json={"uid": "u-gl",
+        r = c.post("/api/cloud/sms/send", json={"uid": "u-cl",
                                                 "phone": "13800000000"})
         self.assertEqual(r.status_code, 400)
         self.assertIn("暂不支持", r.json()["detail"])
@@ -13290,3 +13300,34 @@ class TestCloudAuthRegion(unittest.TestCase):
                          "https://www.workbuddy.ai")
         self.assertEqual(workbuddy_origin("www.codebuddy.cn"),
                          "https://www.workbuddy.cn")
+
+
+class TestConsoleShortcut(unittest.TestCase):
+    """桌面登录 token 本身 azp=console → 直接当 console 三件套（免短信）。"""
+
+    def _jwt(self, azp="console"):
+        import base64
+        h = base64.urlsafe_b64encode(b'{"alg":"RS256","typ":"JWT"}').decode().rstrip("=")
+        p = base64.urlsafe_b64encode(
+            __import__("json").dumps({"azp": azp, "exp": 1234567890}).encode()
+        ).decode().rstrip("=")
+        return f"{h}.{p}.sig"
+
+    def test_shortcut_when_desktop_token_is_console(self):
+        from wbspy.document import Document
+        from wbspy.cloud_sessions import _console_fields
+        doc = Document(raw={"auth": {"accessToken": self._jwt("console"),
+                                     "refreshToken": "rt"}},
+                       uid="u", token=self._jwt("console"),
+                       refresh_token="rt2", token_expires_at=1234567890)
+        tok, refresh, exp = _console_fields(doc)
+        self.assertEqual(tok, doc.token)
+        self.assertEqual(refresh, "rt2")
+        self.assertEqual(exp, 1234567890)
+
+    def test_no_shortcut_for_invite_azp(self):
+        from wbspy.document import Document
+        from wbspy.cloud_sessions import _console_fields
+        doc = Document(raw={"auth": {"accessToken": self._jwt("invite")}},
+                       uid="u", token=self._jwt("invite"))
+        self.assertEqual(_console_fields(doc), ("", "", None))

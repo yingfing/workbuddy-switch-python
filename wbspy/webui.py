@@ -518,12 +518,11 @@ def create_web_app(pool: AccountPool, api_key: str = "", port: int | None = None
     # -- 云端会话授权（azp=console token，短信验证码换取） ---------------------
 
     def _workbuddy_doc(uid: str):
-        """按 uid 找 WorkBuddy 国内版账号（云端授权/官方会话仅 buddy 泳道）。
+        """按 uid 找 WorkBuddy 账号（国内 buddy / 国际 workbuddy 都支持）。
 
-        国际版（workbuddy 渠道，端点 workbuddy.ai）没有 /v2/plugin/login
-        授权链路，一律拒绝——面板按钮已隐藏，这里是接口层兜底。"""
+        origin 按账号地区路由（_doc_origin），其他渠道一律拒绝。"""
         for d in load_accounts():
-            if d.uid == uid and (d.channel_id or "").startswith("buddy"):
+            if d.uid == uid and d.is_workbuddy:
                 return d
         return None
 
@@ -547,7 +546,7 @@ def create_web_app(pool: AccountPool, api_key: str = "", port: int | None = None
             raise HTTPException(400, "缺少手机号")
         doc = _workbuddy_doc(uid) if uid else None
         if uid and doc is None:
-            raise HTTPException(400, "该渠道暂不支持云端授权（仅 WorkBuddy 国内版）")
+            raise HTTPException(400, "该渠道暂不支持云端授权（仅 WorkBuddy 国内版/国际版）")
         origin = _doc_origin(doc) if doc else None
         try:
             data = send_sms(phone, origin=origin) if origin else send_sms(phone)
@@ -567,7 +566,7 @@ def create_web_app(pool: AccountPool, api_key: str = "", port: int | None = None
         code = str((body or {}).get("code") or "").strip()
         doc = _workbuddy_doc(uid)
         if doc is None:
-            raise HTTPException(400, "该渠道暂不支持云端授权（仅 WorkBuddy 国内版）")
+            raise HTTPException(400, "该渠道暂不支持云端授权（仅 WorkBuddy 国内版/国际版）")
         if not (phone and code):
             raise HTTPException(400, "缺少手机号或验证码")
         try:

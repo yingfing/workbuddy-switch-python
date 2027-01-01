@@ -13,6 +13,7 @@ consoleExpiresAt（parse_auth 的 auth 块扩展字段）。
 """
 from __future__ import annotations
 
+import json
 import time
 from typing import Any
 
@@ -63,11 +64,32 @@ def exchange_sms_token(phone: str, sms_code: str,
 
 
 def _console_fields(doc) -> tuple[str, str, int | None]:
-    """从 Document 取 console token 三件套（auth.consoleToken* 扩展字段）。"""
+    """从 Document 取 console token 三件套（auth.consoleToken* 扩展字段）。
+
+    捷径：桌面登录 token 本身可能就是 azp=console（实测 QQ 登录直出，
+    token_source=enterprise_switch）——此时主凭据 token/refresh_token 直接
+    当 console 三件套用，无需短信授权。"""
     auth = (getattr(doc, "raw", None) or {}).get("auth") or {}
-    return (auth.get("consoleToken") or "",
-            auth.get("consoleRefreshToken") or "",
-            auth.get("consoleExpiresAt"))
+    token = auth.get("consoleToken") or ""
+    if token:
+        return (token, auth.get("consoleRefreshToken") or "",
+                auth.get("consoleExpiresAt"))
+    if _azp_of(getattr(doc, "token", "")) == "console":
+        exp = getattr(doc, "token_expires_at", None)
+        return (doc.token, getattr(doc, "refresh_token", "") or
+                auth.get("refreshToken") or "", exp)
+    return ("", "", None)
+
+
+def _azp_of(jwt: str) -> str:
+    """解 JWT payload 的 azp 声明（不验签，仅本地判定用途）；失败返空。"""
+    try:
+        import base64
+        payload = jwt.split(".")[1]
+        payload += "=" * (-len(payload) % 4)
+        return str(json.loads(base64.urlsafe_b64decode(payload)).get("azp") or "")
+    except Exception:
+        return ""
 
 
 def refresh_console_token(doc, origin: str = DEFAULT_ORIGIN,

@@ -1551,9 +1551,10 @@ async function loadAccounts() {
     <td>${a.auth_expired ? '<span style="color:var(--bad)">✗</span>' : (a.api_ready ? '✓' : '—')}</td>
     <td id="${qid(a.uid)}">${cred}</td>
     <td>${(() => {
-      // 云端授权仅 WorkBuddy 国内版（buddy 渠道，端点 workbuddy.cn）支持；
-      // 国际版端点没有 /v2/plugin/login 授权链路，如实显示暂不支持
-      const wb = (a.channel_id || '').startsWith('buddy');
+      // 云端授权：WorkBuddy 国内版（buddy）与国际版（workbuddy）都支持，
+      // origin 按账号地区自动路由（workbuddy.cn / workbuddy.ai，已实测
+      // 两端 /v2/plugin/login 链路均可用）；其他渠道无从谈起
+      const wb = ['buddy', 'workbuddy'].includes(a.channel_id);
       if (!wb) return `<span style="color:var(--dim)" title="该渠道暂不支持云端授权">—</span>`;
       return a.console_ready
         ? '<span class="tag" style="color:var(--ok,#2a9d5c)">云端✓</span>'

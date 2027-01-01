@@ -1,3 +1,17 @@
+## [0.2.101] — 2027-01-01
+
+### Fixed
+- **云端授权国际版可用（推翻 0.2.100 的「暂不支持」）**：实测
+  workbuddy.ai 的 /v2/plugin/login/send-sms 返回 code:0 OK——授权链路
+  两版端点都在。国内/国际版账号都显示「云端授权」按钮，origin 按账号
+  地区自动路由；其他渠道仍显示「—（暂不支持）」。
+
+### Added
+- **console token 免短信捷径**：桌面登录 token 本身就是 azp=console
+  （实测 QQ 登录直出，token_source=enterprise_switch）时，主凭据
+  token/refresh_token 直接当 console 三件套使用，无需短信授权。
+  console_ready 判定与官方会话/手机网关会话列表自动受益。
+
 ## [0.2.100] — 2027-01-01
 
 ### Fixed
