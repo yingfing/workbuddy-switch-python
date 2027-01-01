@@ -246,7 +246,7 @@ class CentrifugeWs:
 # ---------------------------------------------------------------------------
 
 class CommandRouter:
-    """type → handler 注册表；未注册指令回 success=false，不炸连接。"""
+    """type → handler 注册表；未注册指令走形状感知兜底（_generic_reply）。"""
 
     def __init__(self) -> None:
         self._handlers: dict[str, Callable[[dict], Any]] = {}
@@ -260,12 +260,20 @@ class CommandRouter:
     def types(self) -> list[str]:
         return sorted(self._handlers)
 
+    def has(self, cmd_type: str) -> bool:
+        return cmd_type in self._handlers
+
     def dispatch(self, cmd: dict) -> dict:
-        """执行 handler 并归一化回执形状：{success, ...}。"""
-        handler = self._handlers.get(cmd.get("type") or "")
+        """执行 handler 并归一化回执形状：{success, ...}。
+
+        未注册指令不再一律回 success=false：按指令名形状猜一个体面应答
+        （列表类给空列表、探测/状态类给 success），手机端不弹错不转圈；
+        原文已由 record_unhandled 存档，后续可精确补协议。
+        """
+        cmd_type = str(cmd.get("type") or "")
+        handler = self._handlers.get(cmd_type)
         if handler is None:
-            return {"success": False,
-                    "error": f"unsupported command: {cmd.get('type')}"}
+            return self._generic_reply(cmd_type)
         try:
             result = handler(cmd)
         except Exception as exc:                  # handler 挂了也要给手机一个明确回执
@@ -275,6 +283,19 @@ class CommandRouter:
         if isinstance(result, dict):
             return {"success": True, **result}
         return {"success": True, "result": result}
+
+    @staticmethod
+    def _generic_reply(cmd_type: str) -> dict:
+        """未注册指令的形状感知兜底应答（标记 _wbspyGeneric 便于排查）。"""
+        name = cmd_type.lower()
+        base = {"success": True, "_wbspyGeneric": True}
+        if (":list" in name or name.endswith(":installed")
+                or name.endswith(":states") or name.endswith(":statesx")
+                or "listprogress" in name or "sidebarstate" in name):
+            return {**base, "items": [], "hasMore": False}
+        if name.endswith(":get") or name.endswith(":getPendingInfo"):
+            return {**base, "notFound": True}
+        return base
 
 
 def _friendly_upstream_reason(exc: Exception) -> str:
@@ -548,8 +569,16 @@ def make_default_handlers(pool, log: Callable[[str], None] = print,
     def remote(cmd: dict) -> dict:
         return {"success": True, "supported": False}
 
+    def device_ack(cmd: dict) -> dict:
+        """v2.15.0 设备帧 ack：不 ack 手机端会提示超时（device.active 等）。"""
+        return {"success": True, "acked": True}
+
     return {
         "remoteDesktop.capabilities": capabilities,
+        "device.hello": device_ack,
+        "device.detect": device_ack,
+        "device.active": device_ack,
+        "device.authorization_changed": device_ack,
         "wb:models:list": models_list,
         "wb:connectors:list": connectors_list,
         "wb:connectors:states": connectors_states,
@@ -999,11 +1028,73 @@ class MobileGateway:
         except Exception:
             pass
 
+    # -- 未识别指令存档 --------------------------------------------------------
+
+    UNHANDLED_FILE = "mobile-unhandled.jsonl"
+    UNHANDLED_KEEP = 200
+
+    def record_unhandled(self, doc, cmd: dict, reason: str) -> None:
+        """未识别/未实现的指令：原文全量存档（JSONL，保留 200 条）+ 调试栏。
+
+        目的：手机端发来我们不认识的帧时，精确记下「它发了什么」，方便
+        照着更新 edge-sync 协议（配合面板「未识别指令」卡片查看）。
+        """
+        label = str(cmd.get("type") or "（无 type）")
+        self.log(f"[mobile] 未识别指令 {label}：{reason}（已存档，面板可查）")
+        self._dbg_entry(f"unhandled:{label[:40]}", cmd, status=501, note=reason)
+        if not self._state_dir:
+            return
+        entry = {"ts": int(time.time() * 1000),
+                 "uid": getattr(doc, "uid", "") or "",
+                 "account": doc.label() if doc is not None else "",
+                 "reason": reason,
+                 "cmd": cmd}
+        try:
+            self._state_dir.mkdir(parents=True, exist_ok=True)
+            path = self._state_dir / self.UNHANDLED_FILE
+            lines = []
+            if path.exists():
+                try:
+                    lines = [ln for ln in
+                             path.read_text(encoding="utf-8").splitlines()
+                             if ln.strip()]
+                except (OSError, UnicodeDecodeError):
+                    lines = []
+            lines.append(json.dumps(entry, ensure_ascii=False))
+            if len(lines) > self.UNHANDLED_KEEP:
+                lines = lines[-self.UNHANDLED_KEEP:]
+            path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        except OSError:
+            pass
+
+    def unhandled_entries(self) -> list[dict]:
+        """面板读取：最近未识别指令（新→旧）。"""
+        if not self._state_dir:
+            return []
+        path = self._state_dir / self.UNHANDLED_FILE
+        if not path.exists():
+            return []
+        out = []
+        try:
+            for ln in path.read_text(encoding="utf-8").splitlines():
+                if not ln.strip():
+                    continue
+                try:
+                    out.append(json.loads(ln))
+                except json.JSONDecodeError:
+                    pass
+        except (OSError, UnicodeDecodeError):
+            pass
+        return list(reversed(out))
+
     def _handle_command(self, ws, doc, cmd: dict, outbox=None) -> None:
         cmd_type = str(cmd.get("type") or "")
-        if not cmd_type and cmd.get("replyChannel"):
-            # 无 type 但等回执的帧：实时日志只留一句，原始载荷进调试栏
-            self.log(f"[mobile] 收到无法识别的指令（无 type 字段，见调试栏）")
+        if not self._router.has(cmd_type) and (cmd_type or cmd.get("replyChannel")):
+            # 30s 一轮的无 type 探测帧（无 replyChannel）保持静默；
+            # 其余未注册帧原文存档 —— 这是补协议的第一手材料
+            self.record_unhandled(
+                doc, cmd,
+                "无 type 字段" if not cmd_type else "未注册的指令类型")
         if cmd.get("replyChannel"):
             # 收到即记一笔（回执日志只在发布成功后打；手机端转圈时
             # 「收到指令」这行是判断指令是否到达网关的关键线索）

@@ -4540,7 +4540,12 @@ class TestEdgeSync(unittest.TestCase):
                          {"success": True, "x": 1})
         self.assertEqual(router.dispatch({"type": "b"}), {"success": True})
         self.assertFalse(router.dispatch({"type": "c"})["success"])
-        self.assertFalse(router.dispatch({"type": "zzz"})["success"])
+        # 未注册指令走形状感知兜底（不再报错），列表类给空 items
+        g = router.dispatch({"type": "zzz"})
+        self.assertTrue(g["success"])
+        self.assertTrue(g.get("_wbspyGeneric"))
+        g2 = router.dispatch({"type": "wb:spaces:list"})
+        self.assertEqual(g2.get("items"), [])
 
     def test_default_handlers_shape(self):
         """内置指令面：capabilities 报不支持远程画面；models/list 走池。"""
@@ -10849,7 +10854,12 @@ class TestEdgeSync(unittest.TestCase):
                          {"success": True, "x": 1})
         self.assertEqual(router.dispatch({"type": "b"}), {"success": True})
         self.assertFalse(router.dispatch({"type": "c"})["success"])
-        self.assertFalse(router.dispatch({"type": "zzz"})["success"])
+        # 未注册指令走形状感知兜底（不再报错），列表类给空 items
+        g = router.dispatch({"type": "zzz"})
+        self.assertTrue(g["success"])
+        self.assertTrue(g.get("_wbspyGeneric"))
+        g2 = router.dispatch({"type": "wb:spaces:list"})
+        self.assertEqual(g2.get("items"), [])
 
     def test_default_handlers_shape(self):
         """内置指令面：capabilities 报不支持远程画面；models/list 走池。"""
@@ -13040,3 +13050,82 @@ class TestAuxAnalyzer(unittest.TestCase):
             g = c.get("/api/settings/gateway").json()["data"]
             self.assertEqual(g["aux_model"], "workbuddy:m1")
             self.assertEqual(c.get("/api/aux/analyses").status_code, 200)
+
+
+import threading
+
+
+class TestUnhandledArchive(unittest.TestCase):
+    """手机端未识别指令：原文存档 JSONL + 面板可读 + 静音探测帧。"""
+
+    def _gw(self, tmp):
+        from wbspy.edge_sync import MobileGateway
+        gw = MobileGateway.__new__(MobileGateway)
+        gw.pool = None
+        gw.log = Mock()
+        gw._dbg = Mock()
+        gw._state_dir = tmp
+        gw._conv_seen = {}
+        gw._lock = threading.Lock()
+        from wbspy.edge_sync import CommandRouter
+        gw._router = CommandRouter()
+        gw._outboxes = {}
+        gw._accounts = {}
+        gw._status = {}
+        gw._device = None
+        gw._stop = threading.Event()
+        gw._thread = None
+        return gw
+
+    def test_record_and_read(self):
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as d:
+            gw = self._gw(Path(d))
+            doc = Mock()
+            doc.uid = "u123"
+            doc.label.return_value = "测试号"
+            cmd = {"type": "wb:new:future", "args": [{"a": 1}],
+                   "requestId": "r1", "replyChannel": "reply:r1#u123"}
+            gw.record_unhandled(doc, cmd, "未注册的指令类型")
+            entries = gw.unhandled_entries()
+            self.assertEqual(len(entries), 1)
+            e = entries[0]
+            self.assertEqual(e["cmd"], cmd)
+            self.assertEqual(e["uid"], "u123")
+            self.assertEqual(e["account"], "测试号")
+            self.assertEqual(e["reason"], "未注册的指令类型")
+            self.assertIn("wb:new:future", gw._dbg.call_args[0][0]["path"])
+
+    def test_cap_keep_200(self):
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as d:
+            gw = self._gw(Path(d))
+            doc = Mock()
+            doc.uid = "u"
+            doc.label.return_value = ""
+            for i in range(210):
+                gw.record_unhandled(doc, {"type": f"x{i}"}, "r")
+            self.assertEqual(len(gw.unhandled_entries()), 200)
+            self.assertEqual(gw.unhandled_entries()[0]["cmd"]["type"], "x209")
+
+    def test_handle_command_archives_unregistered(self):
+        """未注册 type → 存档；无 type 无 replyChannel 的探测帧 → 静默。"""
+        import tempfile
+        from pathlib import Path
+        from wbspy.edge_sync import MobileGateway
+        with tempfile.TemporaryDirectory() as d:
+            gw = self._gw(Path(d))
+            doc = Mock()
+            doc.uid = "u1"
+            doc.label.return_value = "a"
+            import queue as _q
+            outbox = _q.Queue()
+            gw._handle_command(None, doc, {"type": "wb:future:thing",
+                                           "replyChannel": "reply:r#u1"},
+                               outbox=outbox)
+            self.assertEqual(len(gw.unhandled_entries()), 1)
+            # 探测帧：无 type 无 replyChannel，不存档
+            gw._handle_command(None, doc, {"ping": True}, outbox=outbox)
+            self.assertEqual(len(gw.unhandled_entries()), 1)

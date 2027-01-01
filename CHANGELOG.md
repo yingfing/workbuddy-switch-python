@@ -1,3 +1,22 @@
+## [0.2.95] — 2027-01-01
+
+### Added
+- **未识别指令存档**：手机发来网关不认识的 edge-sync 帧 → 原文全量落盘
+  `~/.wbspy/data/mobile-unhandled.jsonl`（保留 200 条），同时进调试栏；
+  面板手机连接卡新增「未识别指令存档」表（时间/账号/指令/载荷，悬停看全文），
+  新端点 GET /api/mobile/unhandled。30s 一轮的无 type 探测帧保持静默不入档。
+- **形状感知兜底应答**：未注册指令不再一律 success=false——列表类给空
+  items、get 类给 notFound、其余给 success+`_wbspyGeneric` 标记，手机端
+  不弹错不转圈，等存档样本补协议后精确处理。
+- **v2.15.0 设备帧 ack**：注册 device.hello / device.detect / device.active /
+  device.authorization_changed 应答（手机端不 ack 会提示超时）。
+
+### Changed
+- edge-sync 调研结论：桌面端最新仍为 5.13.2.46730741（2026-12-17），协议
+  无需重逆；手机 v2.15.0 新增 device.remote-view.revoked /
+  remote-access.revoked / remote-access.changed 三个通知事件，均为云端推给
+  观看方（手机），不影响 wbspy 侧协议。
+
 # 更新日志 / Changelog
 
 全部 notable 变更按版本倒序记录。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。

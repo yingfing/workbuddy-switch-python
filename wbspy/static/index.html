@@ -488,6 +488,16 @@ th{text-transform:uppercase;font-size:10.5px;letter-spacing:.6px}
         <b style="color:var(--bad)" data-i18n="k7df8fe">最近异常：</b><span id="mobileErr" style="color:var(--bad)"></span>
       </div>
       <div class="pill" data-i18n="kca7448">手机端入口：WorkBuddy App → 设置 → 连接电脑端。指令集见 <code>docs/mobile-pairing-protocol.md</code>。</div>
+      <div id="unhandledCard" hidden>
+        <div class="row" style="margin-top:12px">
+          <b>未识别指令存档</b><span class="pill" id="unhandledCount"></span>
+          <span class="qmark" data-tip="手机发来网关不认识的指令时，原文全量落盘 <code>~/.wbspy/data/mobile-unhandled.jsonl</code>（保留 200 条）。对着这里的载荷更新 edge-sync 协议后，指令即可被正确处理。" tabindex="0">?</span>
+        </div>
+        <table id="unhandledTable"><thead><tr>
+          <th>时间</th><th>账号</th><th>指令</th><th>载荷</th>
+        </tr></thead><tbody></tbody></table>
+        <div class="empty" id="unhandledEmpty" hidden>暂无未识别指令 —— 协议全覆盖</div>
+      </div>
     </div>
     <div class="card">
       <h2 data-i18n="tb91fb6">运行历史 <span class="qmark" data-tip="保留最近 10 轮，落盘 <code>~/.wbspy/automation-history.json</code>，重启不丢。" tabindex="0">?</span></h2>
@@ -1685,6 +1695,29 @@ function pollMobile() {
     const err = d.last_error || '';
     $('#mobileErrRow').hidden = !err;
     $('#mobileErr').textContent = err;
+  });
+  api('/api/mobile/unhandled').then(r => {
+    if (!r.ok) return;
+    const entries = r.data.entries || [];
+    const card = $('#unhandledCard');
+    card.hidden = false;
+    $('#unhandledCount').textContent = `${entries.length} 条`;
+    const tb = $('#unhandledTable tbody');
+    tb.innerHTML = '';
+    entries.slice(0, 30).forEach(e => {
+      const tr = document.createElement('tr');
+      const t = e.ts ? new Date(e.ts).toLocaleString() : '—';
+      const type = (e.cmd && e.cmd.type) || '（无 type）';
+      const payload = JSON.stringify(e.cmd || {}, null, 1);
+      const short = payload.length > 120 ? payload.slice(0, 120) + '…' : payload;
+      const acc = e.account || (e.uid ? e.uid.slice(0, 8) + '…' : '—');
+      tr.innerHTML = `<td style="white-space:nowrap">${t}</td><td>${acc}</td>` +
+        `<td style="white-space:nowrap"><code>${type}</code></td>` +
+        `<td title="${payload.replace(/"/g, '&quot;')}" style="max-width:340px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"><code>${short}</code></td>`;
+      tb.appendChild(tr);
+    });
+    $('#unhandledEmpty').hidden = entries.length > 0;
+    $('#unhandledTable').hidden = entries.length === 0;
   });
 }
 function pollModeUi() {

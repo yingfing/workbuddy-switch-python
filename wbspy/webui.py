@@ -697,6 +697,11 @@ def create_web_app(pool: AccountPool, api_key: str = "", port: int | None = None
                     "device_id": dev["device_id"],
                     "device_name": dev["device_name"]})
 
+    @app.get("/api/mobile/unhandled")
+    def mobile_unhandled():
+        """未识别指令存档（新→旧，最多 200 条），供协议跟进。"""
+        return _ok({"entries": app.state.mobile_gateway.unhandled_entries()})
+
     @app.post("/api/mobile/connection")
     async def mobile_connection_toggle(request: Request):
         """手机连接开关：开 = wbspy 伪装桌面端上线，手机 App 可直连派任务。"""
