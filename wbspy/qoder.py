@@ -27,7 +27,10 @@ from __future__ import annotations
 import json
 import uuid
 
+import requests
+
 from .document import Document
+from .upstream import TIMEOUT, UpstreamError
 
 _M = 1_000_000
 
@@ -264,6 +267,79 @@ class QoderClient:
         return [{"id": r["id"], "name": r["name"],
                  "credit_multiplier": r["cm"], "context_window": r["cw"]}
                 for r in rows]
+
+    # -- 余额（协议对照 dsh-codearts-auth src/qoder-credits.ts）--------------
+
+    def credits(self) -> dict:
+        """Qoder 用量余额：GET {openApiBase}/sash/api/v2/me/usage。
+
+        该端点**不需要 WASM 签名**（与 /api/v2/model/list 不同）——只需
+        Bearer + Cosy-ClientType('10'=桌面 app)。响应壳 root.qoderUsage：
+        userQuota / addOnQuota / dedicatedResourcePackages，各含
+        total/used/remaining/unit；displayMode=='enterprise' 是企业版
+        （无额度数字只有外链），报 0 会误导 → 按查询失败处理。
+        国际版挂 openapi.qoder.sh（实测 qoder.com 同路径 401）；
+        qodercn 沿用本渠道网关域名尝试。
+        """
+        base = ("https://openapi.qoder.sh" if self.doc.channel_id == "qoder"
+                else HOSTS.get(self.doc.channel_id, HOSTS["qoder"]))
+        headers = {"Accept": "application/json",
+                   "Authorization": f"Bearer {self.doc.token}",
+                   "Cosy-ClientType": "10",
+                   "User-Agent": "Qoder"}
+        try:
+            resp = requests.get(f"{base}/sash/api/v2/me/usage", headers=headers,
+                                timeout=TIMEOUT, allow_redirects=False)
+        except requests.RequestException as exc:
+            raise UpstreamError(502, "upstream_transport_error",
+                                f"Qoder 用量网络失败：{exc}") from exc
+        if resp.status_code in (401, 403):
+            raise UpstreamError(401, "upstream_auth_expired",
+                                "Qoder 登录凭据已失效，请重新授权。")
+        if not resp.ok:
+            raise UpstreamError(502, "upstream_error",
+                                f"Qoder 用量不可用（HTTP {resp.status_code}）。")
+        try:
+            root = resp.json()
+        except ValueError as exc:
+            raise UpstreamError(502, "upstream_error",
+                                "Qoder 用量响应无法解析。") from exc
+        if not isinstance(root, dict) or root.get("displayMode") == "enterprise":
+            raise UpstreamError(502, "upstream_error",
+                                "Qoder 企业版账号无额度数字可查。")
+        usage = root.get("qoderUsage")
+        if not isinstance(usage, dict):
+            raise UpstreamError(502, "upstream_error",
+                                "Qoder 用量响应缺 qoderUsage（响应形状与预期不符）。")
+
+        def _pkg(label: str, node) -> dict | None:
+            if not isinstance(node, dict):
+                return None
+            try:
+                remaining = float(node.get("remaining"))
+            except (TypeError, ValueError):
+                return None
+            return {"kind": label, "total": node.get("total"),
+                    "used": node.get("used"), "remain": remaining,
+                    "unit": str(node.get("unit") or "credits")}
+
+        packages: list[dict] = []
+        for label, key in (("套餐额度", "userQuota"), ("资源包", "addOnQuota")):
+            p = _pkg(label, usage.get(key))
+            if p:
+                packages.append(p)
+        for item in usage.get("dedicatedResourcePackages") or []:
+            if isinstance(item, dict):
+                p = _pkg(str(item.get("name") or item.get("id") or "专用资源包"), item)
+                if p:
+                    p["expired_time"] = item.get("expiresAt") or item.get("expires_at") or ""
+                    packages.append(p)
+        if not packages:
+            raise UpstreamError(502, "upstream_error",
+                                "Qoder 用量未解析出任何额度包（可能尚未开通）。")
+        total = sum(p["remain"] for p in packages)
+        return {"total": round(total, 2), "packages": packages,
+                "expiring_soon": 0}
 
     # -- 加密推理 ----------------------------------------------------------
 

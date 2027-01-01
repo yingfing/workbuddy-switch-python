@@ -496,10 +496,11 @@ class TestCapabilities(unittest.TestCase):
             doc = parse_auth({"account": {"uid": "u", "nickname": "n"},
                               "auth": {"accessToken": "t", "domain": domain}})
             self.assertEqual(doc.capabilities, frozenset(), domain)
-        # qoder 声明 chat/models/checkin（目录 + wasm 推理 + 每日积分活动）
+        # qoder 声明 chat/models/checkin/credits（目录 + wasm 推理 + 每日积分 + 用量余额）
         qd = parse_auth({"account": {"uid": "u", "nickname": "n"},
                          "auth": {"accessToken": "t", "domain": "qoder.cn"}})
-        self.assertEqual(qd.capabilities, frozenset({"chat", "models", "checkin"}))
+        self.assertEqual(qd.capabilities,
+                         frozenset({"chat", "models", "checkin", "credits"}))
 
     def test_cline_capabilities(self):
         """Cline 已接 OpenAI 兼容 API：chat/models/refresh/credits 有、签到无。"""
@@ -5851,6 +5852,10 @@ class TestCreditsDispatch(unittest.TestCase):
                 z = MagicMock()
                 z.credits.return_value = {"total": 1234, "unit": "tokens"}
                 pool.clients[k] = z
+            elif d.uid == "qd1":
+                q = MagicMock()
+                q.credits.return_value = {"total": 99, "packages": []}
+                pool.clients[k] = q
         c = TestClient(create_web_app(pool, api_key=""))
         with patch("wbspy.store.load_accounts", return_value=docs), \
              patch("wbspy.store.load_config", return_value={"gateway": {}}), \
@@ -5860,9 +5865,7 @@ class TestCreditsDispatch(unittest.TestCase):
         rows = {x["uid"]: x for x in r.json()["data"]}
         self.assertEqual(rows["b1"]["credits"]["total"], 55)      # buddy → WorkBuddy 桩
         self.assertEqual(rows["zc1"]["credits"]["total"], 1234)   # zcode → 渠道分派桩
-        self.assertIn("notice", rows["qd1"])                      # qoder → 中性提示
-        self.assertNotIn("error", rows["qd1"])
-        self.assertEqual(rows["qd1"]["notice"], "该渠道未声明余额查询能力")
+        self.assertEqual(rows["qd1"]["credits"]["total"], 99)     # qoder → 渠道分派桩
 
     def test_zcode_doc_never_hits_workbuddy_client(self):
         """渠道未分派时的旧路径会怎样：WorkBuddyClient 对 zcode 域名必抛
@@ -6048,9 +6051,12 @@ class TestQuotaDispatch(unittest.TestCase):
 
         def fake_client_for(doc):
             m = MagicMock()
-            if doc.uid in ("b9", "zc9"):
+            if doc.uid == "qd9":
+                m.credits.return_value = {"total": 7, "packages": []}
+                stubs[doc.uid] = m
+            else:
                 m.credits.return_value = {
-                    "total": {"b9": 55, "zc9": 1234}[doc.uid],
+                    "total": {"b9": 55, "zc9": 1234}.get(doc.uid, 0),
                     "packages": [{"name": "套餐", "remain": 1, "size": 2,
                                   "monthly": False}]}
                 stubs[doc.uid] = m
@@ -6065,7 +6071,7 @@ class TestQuotaDispatch(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertIn("55 积分", out)                       # buddy 正常
         self.assertIn("1234 积分", out)                     # zcode 走分派桩
-        self.assertIn("未声明余额查询能力", out)            # qoder 中性提示
+        self.assertIn("7 积分", out)                        # qoder 走分派桩
         self.assertNotIn("积分查询失败", out)               # 不再报域名错误
 
 
@@ -6799,10 +6805,11 @@ class TestCapabilities(unittest.TestCase):
             doc = parse_auth({"account": {"uid": "u", "nickname": "n"},
                               "auth": {"accessToken": "t", "domain": domain}})
             self.assertEqual(doc.capabilities, frozenset(), domain)
-        # qoder 声明 chat/models/checkin（目录 + wasm 推理 + 每日积分活动）
+        # qoder 声明 chat/models/checkin/credits（目录 + wasm 推理 + 每日积分 + 用量余额）
         qd = parse_auth({"account": {"uid": "u", "nickname": "n"},
                          "auth": {"accessToken": "t", "domain": "qoder.cn"}})
-        self.assertEqual(qd.capabilities, frozenset({"chat", "models", "checkin"}))
+        self.assertEqual(qd.capabilities,
+                         frozenset({"chat", "models", "checkin", "credits"}))
 
     def test_cline_capabilities(self):
         """Cline 已接 OpenAI 兼容 API：chat/models/refresh/credits 有、签到无。"""
@@ -12154,6 +12161,10 @@ class TestCreditsDispatch(unittest.TestCase):
                 z = MagicMock()
                 z.credits.return_value = {"total": 1234, "unit": "tokens"}
                 pool.clients[k] = z
+            elif d.uid == "qd1":
+                q = MagicMock()
+                q.credits.return_value = {"total": 99, "packages": []}
+                pool.clients[k] = q
         c = TestClient(create_web_app(pool, api_key=""))
         with patch("wbspy.store.load_accounts", return_value=docs), \
              patch("wbspy.store.load_config", return_value={"gateway": {}}), \
@@ -12163,9 +12174,7 @@ class TestCreditsDispatch(unittest.TestCase):
         rows = {x["uid"]: x for x in r.json()["data"]}
         self.assertEqual(rows["b1"]["credits"]["total"], 55)      # buddy → WorkBuddy 桩
         self.assertEqual(rows["zc1"]["credits"]["total"], 1234)   # zcode → 渠道分派桩
-        self.assertIn("notice", rows["qd1"])                      # qoder → 中性提示
-        self.assertNotIn("error", rows["qd1"])
-        self.assertEqual(rows["qd1"]["notice"], "该渠道未声明余额查询能力")
+        self.assertEqual(rows["qd1"]["credits"]["total"], 99)     # qoder → 渠道分派桩
 
     def test_zcode_doc_never_hits_workbuddy_client(self):
         """渠道未分派时的旧路径会怎样：WorkBuddyClient 对 zcode 域名必抛
@@ -12351,9 +12360,12 @@ class TestQuotaDispatch(unittest.TestCase):
 
         def fake_client_for(doc):
             m = MagicMock()
-            if doc.uid in ("b9", "zc9"):
+            if doc.uid == "qd9":
+                m.credits.return_value = {"total": 7, "packages": []}
+                stubs[doc.uid] = m
+            else:
                 m.credits.return_value = {
-                    "total": {"b9": 55, "zc9": 1234}[doc.uid],
+                    "total": {"b9": 55, "zc9": 1234}.get(doc.uid, 0),
                     "packages": [{"name": "套餐", "remain": 1, "size": 2,
                                   "monthly": False}]}
                 stubs[doc.uid] = m
@@ -12368,7 +12380,7 @@ class TestQuotaDispatch(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertIn("55 积分", out)                       # buddy 正常
         self.assertIn("1234 积分", out)                     # zcode 走分派桩
-        self.assertIn("未声明余额查询能力", out)            # qoder 中性提示
+        self.assertIn("7 积分", out)                        # qoder 走分派桩
         self.assertNotIn("积分查询失败", out)               # 不再报域名错误
 
 
@@ -12882,3 +12894,64 @@ class TestClineCredits(unittest.TestCase):
             f"{CLINE_API}/api/v1/users/u-1/usages": {"items": [{"creditsUsed": 0.1}]},
         })
         self.assertEqual(c.usage()[0]["creditsUsed"], 0.1)
+
+
+class TestQoderCredits(unittest.TestCase):
+    """Qoder 余额（dsh 协议）：/sash/api/v2/me/usage 免 WASM 签名。"""
+
+    def _client(self, body, status=200):
+        from unittest.mock import MagicMock
+        from wbspy.document import Document
+        from wbspy.qoder import QoderClient
+        doc = MagicMock(spec=Document)
+        doc.channel_id = "qoder"
+        doc.token = "tok"
+        doc.uid = "u1"
+        doc.raw = {}
+        c = QoderClient(doc)
+        c.http = MagicMock()
+        r = MagicMock()
+        r.status_code, r.ok = status, status < 400
+        r.json.return_value = body
+        c.http.get.return_value = r
+        return c
+
+    def test_credits_parses_quota_packages(self):
+        from wbspy.upstream import UpstreamError
+        c = self._client({"qoderUsage": {
+            "userQuota": {"total": 100, "used": 30, "remaining": 70, "unit": "credits"},
+            "addOnQuota": {"total": 100, "used": 0, "remaining": 100, "unit": "credits"},
+        }})
+        # 打桩网络层：直接替换 requests.get
+        from unittest.mock import patch
+        resp = MagicMock()
+        resp.status_code, resp.ok = 200, True
+        resp.json.return_value = {"qoderUsage": {
+            "userQuota": {"total": 100, "used": 30, "remaining": 70, "unit": "credits"},
+            "addOnQuota": {"total": 100, "used": 0, "remaining": 100, "unit": "credits"}}}
+        with patch("wbspy.qoder.requests.get", return_value=resp):
+            out = c.credits()
+        self.assertEqual(out["total"], 170.0)
+        self.assertEqual(len(out["packages"]), 2)
+
+    def test_enterprise_mode_is_error_not_zero(self):
+        from wbspy.upstream import UpstreamError
+        from unittest.mock import patch
+        c = self._client(None)
+        resp = MagicMock()
+        resp.status_code, resp.ok = 200, True
+        resp.json.return_value = {"displayMode": "enterprise"}
+        with patch("wbspy.qoder.requests.get", return_value=resp):
+            with self.assertRaises(UpstreamError):
+                c.credits()
+
+    def test_missing_qoderusage_is_error(self):
+        from wbspy.upstream import UpstreamError
+        from unittest.mock import patch
+        c = self._client(None)
+        resp = MagicMock()
+        resp.status_code, resp.ok = 200, True
+        resp.json.return_value = {"something": "else"}
+        with patch("wbspy.qoder.requests.get", return_value=resp):
+            with self.assertRaises(UpstreamError):
+                c.credits()

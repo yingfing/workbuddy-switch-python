@@ -2,6 +2,22 @@
 
 全部 notable 变更按版本倒序记录。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。
 
+## [0.2.93] — 2027-01-01
+
+### Added
+- **Qoder/QoderCN 余额补齐（协议取自 dsh-codearts-auth qoder-credits.ts）**：
+  GET {openApiBase}/sash/api/v2/me/usage（免 WASM 签名，只需 Bearer +
+  Cosy-ClientType=10）。解析 qoderUsage 下 userQuota/addOnQuota/
+  dedicatedResourcePackages 三类额度包（total/used/remaining/unit），
+  企业版账号（displayMode=enterprise，无额度数字）报错不报 0；
+  未解析出额度包按「尚未开通」报错而非余额 0。qoder/qodercn 渠道
+  声明 credits 能力，面板余额页直查，接入降级/阈值机制。
+
+### Fixed
+- 渠道能力矩阵盘点：ZCode 余额此前已在 zcode.py 实现但盘点漏记——
+  本次复核确认 buddy/workbuddy/cline/zcode/qoder/qodercn 六渠道均有余额查询，
+  其余（codearts/lobsterai/trae/loomy/minimax/doubao）为纯签到福利渠道。
+
 ## [0.2.92] — 2027-01-01
 
 ### Added
