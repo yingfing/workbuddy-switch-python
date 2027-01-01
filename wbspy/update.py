@@ -102,17 +102,19 @@ def _vtuple(version: str) -> tuple[int, ...]:
 
 # -- 低层请求（IP 直连时保持 SNI 与证书校验）---------------------------------
 
-def _pool_request(ip: str, host: str, path: str, timeout: float):
+def _pool_request(ip: str, host: str, path: str, timeout: float,
+                  preload: bool = True):
     """连 ip:443，但 TLS SNI / Host 头 / 证书校验都按 host 来。
 
     urllib3 ≥2.0 才支持 server_hostname 覆写；老版本调用方自行跳过。
+    preload=False 返回未读响应体（下载大文件时流式读 + 进度条）。
     """
     from urllib3 import HTTPSConnectionPool
     pool = HTTPSConnectionPool(
         ip, 443, server_hostname=host, ca_certs=_ca_certs(),
         timeout=timeout, maxsize=1, retries=False)
     return pool.request("GET", path, headers={"Host": host},
-                        preload_content=True)
+                        preload_content=preload)
 
 
 def _probe_delay(ip: str, host: str) -> float | None:
@@ -450,17 +452,39 @@ def _resolve_repo(explicit: Path | None = None) -> tuple[Path | None, str]:
     return cand, ""
 
 
+def _git_noproxy(repo: Path) -> tuple[list[str], str]:
+    """git 网络命令的代理隔离前缀。
+
+    背景：git 会读 repo/全局的 http.proxy 配置，本机代理一挂 git pull
+    就必死（连 127.0.0.1/局域网代理端口被拒）。用 `-c http.proxy=` 空覆盖
+    只对本次命令生效——用户的 git 配置原样不动，天然无需还原；
+    同时附上现存代理配置内容，供日志里如实展示。
+    """
+    cfg = subprocess.run(
+        ["git", "config", "--get", "http.proxy"], cwd=repo,
+        capture_output=True, text=True, timeout=10).stdout.strip()
+    prefix = ["-c", "http.proxy=", "-c", "https.proxy=",
+              "-c", "http.https://github.com.proxy="]
+    return prefix, (cfg or "")
+
+
 def _git_pull(repo: Path, _retried: bool = False) -> tuple[bool, str]:
     """git pull --ff-only，超时即弃。返回（成功, 摘要）。
 
     本地工作区改动挡路（多为上次「下载兜底替换」绕过 git 产生的残留）时，
-    自动丢弃工作区改动并重试一次——更新场景这些改动不可能是用户成果。"""
+    自动丢弃工作区改动并重试一次——更新场景这些改动不可能是用户成果。
+    代理隔离：git 配置里的 http.proxy 临时置空（仅本次命令，不改用户配置）。"""
+    noproxy, proxy_cfg = _git_noproxy(repo)
+    if proxy_cfg:
+        print(f"  · 检测到 git 代理配置（{proxy_cfg}）→ 本次命令临时置空"
+              f"（你的配置不变），代理挂了也不挡更新", flush=True)
     try:
         r = subprocess.run(
-            ["git", "pull", "--ff-only"], cwd=repo, text=True,
+            ["git", *noproxy, "pull", "--ff-only"], cwd=repo, text=True,
             timeout=GIT_PULL_TIMEOUT, capture_output=True,
             env={"GIT_TERMINAL_PROMPT": "0", "PATH": "/usr/bin:/bin:/usr/local/bin",
-                 "HOME": str(Path.home())})
+                 "HOME": str(Path.home()), "http_proxy": "", "https_proxy": "",
+                 "all_proxy": "", "no_proxy": "*"})
     except FileNotFoundError:
         return False, "系统没有 git 命令"
     except subprocess.TimeoutExpired:
@@ -521,17 +545,52 @@ def _download_tarball(ref: str, dest: Path,
     for i, (ip, label) in enumerate(queue, 1):
         print(f"  · 下载中（{i}/{len(queue)}）{label} {ip} …", flush=True)
         try:
-            resp = _pool_request(ip, host, path, DOWNLOAD_TIMEOUT)
+            resp = _pool_request(ip, host, path, DOWNLOAD_TIMEOUT,
+                                 preload=False)
         except Exception as exc:                   # noqa: BLE001
             errs.append(f"{label}/{ip}({exc.__class__.__name__})")
             print(f"    ✗ {exc.__class__.__name__}", flush=True)
             time.sleep(STAGGER_SEC)
             continue
         if resp.status == 200:
-            dest.write_bytes(resp.data)
+            total = int(resp.headers.get("Content-Length") or 0)
+            got = 0
+            t_last = 0.0
+            chunks: list[bytes] = []
+            try:
+                for chunk in resp.stream(65536):
+                    chunks.append(chunk)
+                    got += len(chunk)
+                    now = time.monotonic()
+                    # 节流 200ms 一帧，避免刷屏；总大小未知时只报已收字节
+                    if now - t_last >= 0.2:
+                        t_last = now
+                        if total:
+                            pct = min(100, got * 100 // total)
+                            bar = "█" * (pct // 5) + "░" * (20 - pct // 5)
+                            print(f"\r    {bar} {got / 1024:.0f} KB / "
+                                  f"{total / 1024:.0f} KB（{pct}%）",
+                                  end="", flush=True)
+                        else:
+                            print(f"\r    已接收 {got / 1024:.0f} KB",
+                                  end="", flush=True)
+            except Exception as exc:               # noqa: BLE001
+                print(flush=True)
+                errs.append(f"{label}/{ip}({exc.__class__.__name__})")
+                print(f"    ✗ 传输中断：{exc.__class__.__name__}", flush=True)
+                time.sleep(STAGGER_SEC)
+                continue
+            if total and got < total:
+                print(flush=True)
+                errs.append(f"{label}/{ip}(截断 {got}/{total})")
+                print(f"    ✗ 传输截断（{got} / {total} 字节）", flush=True)
+                time.sleep(STAGGER_SEC)
+                continue
+            print(flush=True)
+            dest.write_bytes(b"".join(chunks))
             _save_best_ip(ip, host)
             d = delays.get(ip)
-            print(f"    ✓ 下载完成（{len(resp.data) / 1024:.0f} KB"
+            print(f"    ✓ 下载完成（{got / 1024:.0f} KB"
                   + (f"，该 IP 延时 {d:.0f} ms" if d is not None else "") + "）",
                   flush=True)
             return f"{label} {ip}"
@@ -620,11 +679,14 @@ def _align_git(repo: Path, ref: str | None) -> bool:
     if not ref or not (repo / ".git").exists():
         return False
     print("  · 对齐 git 历史到新版本……", flush=True)
+    noproxy, _ = _git_noproxy(repo)
     try:
-        f = subprocess.run(["git", "fetch", "origin", ref], cwd=repo,
+        f = subprocess.run(["git", *noproxy, "fetch", "origin", ref], cwd=repo,
                            capture_output=True, text=True, timeout=90,
                            env={"GIT_TERMINAL_PROMPT": "0",
-                                "PATH": "/usr/bin:/bin:/usr/local/bin"})
+                                "PATH": "/usr/bin:/bin:/usr/local/bin",
+                                "http_proxy": "", "https_proxy": "",
+                                "all_proxy": "", "no_proxy": "*"})
         if f.returncode == 0:
             subprocess.run(["git", "reset", "--hard", "-q", "FETCH_HEAD"],
                            cwd=repo, capture_output=True, timeout=30)

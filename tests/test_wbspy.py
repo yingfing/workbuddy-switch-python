@@ -5955,8 +5955,8 @@ class TestUpdateMainAhead(unittest.TestCase):
 
         def fake_run(cmd, **kw):
             calls.append(list(cmd))
-            if cmd[0] == "git" and cmd[1] == "pull":
-                if len([c for c in calls if c[1] == "pull"]) == 1:
+            if "pull" in cmd:
+                if len([c for c in calls if "pull" in c]) == 1:
                     return CompletedProcess(cmd, 1,
                                             stdout="error: Your local changes ...",
                                             stderr="error: ... would be overwritten "
@@ -5971,7 +5971,7 @@ class TestUpdateMainAhead(unittest.TestCase):
         cmds = [c[:2] for c in calls]
         self.assertIn(["git", "checkout"], cmds)
         self.assertIn(["git", "clean"], cmds)
-        self.assertEqual([c[1] for c in calls if c[1] == "pull"].count("pull"), 2)
+        self.assertEqual(len([c for c in calls if "pull" in c]), 2)
 
 
 class TestDownloadProbe(unittest.TestCase):
@@ -5994,15 +5994,19 @@ class TestDownloadProbe(unittest.TestCase):
             dest = Path(tmp) / "t.tar.gz"
             calls = []
 
-            def fake_pool_request(ip, host, path, timeout):
+            class _Ok:
+                status = 200
+                headers = {"Content-Length": "2048"}
+                def stream(self, n):
+                    yield b"x" * 2048
+
+            def fake_pool_request(ip, host, path, timeout, preload=True):
                 calls.append((ip, path))
-                r = MagicMock()
                 if ip == "1.1.1.1":            # 延时最低但下载 500
+                    r = MagicMock()
                     r.status = 500
-                else:                          # 其余下载 200
-                    r.status = 200
-                    r.data = b"x" * 2048
-                return r
+                    return r
+                return _Ok()                    # 其余下载 200 流式 2048 字节
 
             with patch.object(U, "_candidate_ips", return_value=[
                     ("1.1.1.1", "快"), ("2.2.2.2", "慢"), ("3.3.3.3", "死")]), \
@@ -12269,8 +12273,8 @@ class TestUpdateMainAhead(unittest.TestCase):
 
         def fake_run(cmd, **kw):
             calls.append(list(cmd))
-            if cmd[0] == "git" and cmd[1] == "pull":
-                if len([c for c in calls if c[1] == "pull"]) == 1:
+            if "pull" in cmd:
+                if len([c for c in calls if "pull" in c]) == 1:
                     return CompletedProcess(cmd, 1,
                                             stdout="error: Your local changes ...",
                                             stderr="error: ... would be overwritten "
@@ -12285,7 +12289,7 @@ class TestUpdateMainAhead(unittest.TestCase):
         cmds = [c[:2] for c in calls]
         self.assertIn(["git", "checkout"], cmds)
         self.assertIn(["git", "clean"], cmds)
-        self.assertEqual([c[1] for c in calls if c[1] == "pull"].count("pull"), 2)
+        self.assertEqual(len([c for c in calls if "pull" in c]), 2)
 
 
 class TestDownloadProbe(unittest.TestCase):
@@ -12308,15 +12312,19 @@ class TestDownloadProbe(unittest.TestCase):
             dest = Path(tmp) / "t.tar.gz"
             calls = []
 
-            def fake_pool_request(ip, host, path, timeout):
+            class _Ok:
+                status = 200
+                headers = {"Content-Length": "2048"}
+                def stream(self, n):
+                    yield b"x" * 2048
+
+            def fake_pool_request(ip, host, path, timeout, preload=True):
                 calls.append((ip, path))
-                r = MagicMock()
                 if ip == "1.1.1.1":            # 延时最低但下载 500
+                    r = MagicMock()
                     r.status = 500
-                else:                          # 其余下载 200
-                    r.status = 200
-                    r.data = b"x" * 2048
-                return r
+                    return r
+                return _Ok()                    # 其余下载 200 流式 2048 字节
 
             with patch.object(U, "_candidate_ips", return_value=[
                     ("1.1.1.1", "快"), ("2.2.2.2", "慢"), ("3.3.3.3", "死")]), \
@@ -13129,3 +13137,81 @@ class TestUnhandledArchive(unittest.TestCase):
             # 探测帧：无 type 无 replyChannel，不存档
             gw._handle_command(None, doc, {"ping": True}, outbox=outbox)
             self.assertEqual(len(gw.unhandled_entries()), 1)
+
+
+class TestGitNoproxy(unittest.TestCase):
+    """update 的 git 代理隔离：-c 空覆盖本次生效，用户配置不动、无需还原。"""
+
+    def test_prefix_and_cfg(self):
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+        import wbspy.update as U
+        with tempfile.TemporaryDirectory() as d:
+            repo = Path(d)
+            (repo / ".git").mkdir()
+            with patch.object(U.subprocess, "run") as run:
+                run.return_value.stdout = "http://192.168.0.8:38457"
+                prefix, cfg = U._git_noproxy(repo)
+            self.assertEqual(cfg, "http://192.168.0.8:38457")
+            self.assertIn("http.proxy=", prefix)
+            self.assertIn("https.proxy=", prefix)
+            # 空覆盖放在子命令前面，git pull 拼接后仍是合法命令
+            cmd = ["git", *prefix, "pull", "--ff-only"]
+            self.assertEqual(cmd[-2:], ["pull", "--ff-only"])
+
+    def test_pull_passes_noproxy(self):
+        """_git_pull 组装命令时带代理隔离前缀 + 清空代理环境变量。"""
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+        import wbspy.update as U
+        with tempfile.TemporaryDirectory() as d:
+            repo = Path(d)
+            (repo / ".git").mkdir()
+            captured = {}
+            def fake_run(cmd, **kw):
+                captured["cmd"] = cmd
+                captured["env"] = kw.get("env") or {}
+                r = Mock()
+                r.returncode = 0
+                r.stdout = "OK\n"
+                r.stderr = ""
+                return r
+            with patch.object(U.subprocess, "run", side_effect=fake_run):
+                ok, _ = U._git_pull(repo)
+            self.assertTrue(ok)
+            self.assertIn("http.proxy=", captured["cmd"])
+            self.assertEqual(captured["env"].get("http_proxy"), "")
+            self.assertEqual(captured["env"].get("no_proxy"), "*")
+
+
+class TestDownloadProgress(unittest.TestCase):
+    """update 下载进度条：preload 转发 + 截断检测。"""
+
+    def test_pool_request_preload_forwarded(self):
+        import wbspy.update as U
+        with patch("urllib3.HTTPSConnectionPool") as cls:
+            inst = cls.return_value
+            inst.request.return_value = Mock()
+            U._pool_request("1.2.3.4", "github.com", "/x", 5, preload=False)
+            kw = inst.request.call_args[1]
+            self.assertFalse(kw["preload_content"])
+
+    def test_truncation_detected(self):
+        """流式收包少于 Content-Length → 视为失败换下一个 IP。"""
+        import tempfile
+        import wbspy.update as U
+        class _Resp:
+            status = 200
+            headers = {"Content-Length": "10000"}
+            def stream(self, n):
+                yield b"x" * 100          # 远少于声明长度
+        with tempfile.TemporaryDirectory() as d:
+            dest = Path(d) / "t.tar.gz"
+            with patch.object(U, "_pool_request", return_value=_Resp()), \
+                 patch.object(U, "_save_best_ip"), \
+                 patch.object(U.time, "sleep"):
+                with self.assertRaises(RuntimeError):
+                    U._download_tarball("main", dest)
+            self.assertFalse(dest.exists())
