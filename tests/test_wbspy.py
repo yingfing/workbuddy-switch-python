@@ -12955,3 +12955,88 @@ class TestQoderCredits(unittest.TestCase):
         with patch("wbspy.qoder.requests.get", return_value=resp):
             with self.assertRaises(UpstreamError):
                 c.credits()
+
+
+class TestAuxAnalyzer(unittest.TestCase):
+    """辅助诊断：分级日志触发 → 工具循环（read_recent_logs/report_analysis）。"""
+
+    def test_gw_log_levels_and_trigger(self):
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import MagicMock, patch
+        from wbspy import gateway as gw
+        from wbspy.pool import AccountPool
+        from wbspy import store
+        pool = AccountPool([])
+        cfg = {"gateway": {"aux_model": "workbuddy:hy4flash", "aux_trigger": "error"}}
+        with patch("wbspy.gateway.load_config", return_value=cfg):
+            app = gw.create_app(pool, api_key="")
+            fired = []
+            with patch.object(gw, "_aux_analyze",
+                              lambda a, m, msg: fired.append(msg)):
+                app.state.gw_log("普通信息", "info")
+                self.assertEqual(fired, [])              # 未达触发等级
+                app.state.gw_log("上游响应异常", "error")
+                self.assertEqual(len(fired), 1)          # 达标触发
+                app.state.gw_log("紧接着又错", "error")   # 冷却期，不再触发
+                self.assertEqual(len(fired), 1)
+            self.assertEqual(app.state.gw_events[-1]["level"], "error")
+
+    def test_analyze_tool_loop_report(self):
+        from unittest.mock import MagicMock
+        from wbspy import gateway as gw
+
+        class FakeResp:
+            def close(self): pass
+
+        def fake_failover(payload, **kw):
+            msgs = payload["messages"]
+            if len(msgs) == 2:                       # 首轮：请求工具
+                resp = {"choices": [{"message": {"content":
+                    '{"tool": "read_recent_logs", "limit": 10}'}}]}
+            else:                                    # 次轮：交报告
+                resp = {"choices": [{"message": {"content":
+                    '{"tool": "report_analysis", "summary": "上游 401", '
+                    '"cause": "token 失效", "severity": "error", '
+                    '"suggestion": "重新授权"}'}}]}
+            r = MagicMock()
+            r.iter_lines.return_value = [f"data: {__import__('json').dumps(resp)}"]
+            return MagicMock(), r
+
+        app = MagicMock()
+        app.state.pool.chat_failover.side_effect = fake_failover
+        app.state.gw_events = [{"t": "10:00:00", "level": "error", "msg": "x"}]
+        app.state.gw_log = lambda *a, **k: None
+        analyses = []
+        app.state.aux_analyses = analyses
+        with patch.object(gw, "_sse_aggregate",
+                          side_effect=lambda resp, m: resp.iter_lines and __import__('json').loads(
+                              [l for l in resp.iter_lines.return_value][0][6:])):
+            gw._aux_analyze(app, "workbuddy:hy4flash", "触发日志：x")
+        self.assertEqual(len(analyses), 1)
+        self.assertEqual(analyses[0]["summary"], "上游 401")
+        self.assertEqual(analyses[0]["severity"], "error")
+        self.assertEqual(analyses[0]["turns"], 2)
+
+    def test_settings_aux_roundtrip(self):
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+        from wbspy import store
+        from wbspy.webui import create_web_app
+        from wbspy.pool import AccountPool
+        from fastapi.testclient import TestClient
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        with patch.object(store, "CONFIG_PATH", Path(tmp.name) / "config.json"), \
+             patch("wbspy.webui.load_config", store.load_config), \
+             patch("wbspy.gateway.load_config", store.load_config):
+            app = create_web_app(AccountPool([]), api_key="")
+            c = TestClient(app)
+            r = c.post("/api/settings/gateway", json={"aux_model": "workbuddy:m1",
+                                                      "aux_trigger": "warn"})
+            self.assertEqual(r.status_code, 200)
+            self.assertEqual(r.json()["data"]["aux_trigger"], "warn")
+            g = c.get("/api/settings/gateway").json()["data"]
+            self.assertEqual(g["aux_model"], "workbuddy:m1")
+            self.assertEqual(c.get("/api/aux/analyses").status_code, 200)

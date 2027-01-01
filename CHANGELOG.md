@@ -2,6 +2,20 @@
 
 全部 notable 变更按版本倒序记录。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。
 
+## [0.2.94] — 2027-01-01
+
+### Added
+- **网关日志分级**：_gw_log 支持 debug/info/warn/error 四级（结构化环形缓冲
+  500 条），对话失败→error、目录刷新失败→warn 等关键点已升级等级。
+- **辅助诊断模型**：设置页新卡——选一个模型（建议便宜的 hy4flash 系）+ 触发
+  等级（off/debug/info/warn/error，默认 error）。网关出现达到等级的日志
+  （如上游返回异常响应、对话失败）→ 自动叫辅助模型读最近 500 条分级日志
+  分析「发生了什么」，带两个工具（消息内 JSON 协议，任何模型可用）：
+  read_recent_logs（拉更多日志上下文）、report_analysis（提交
+  结论/根因/严重度/建议），最多 3 轮。冷却 90 秒防连环报错连环分析；
+  报告落设置页列表（最近 50 条），也可「手动诊断一次」立即触发。
+  新增 /api/aux/analyses 与 /api/aux/analyze 端点。
+
 ## [0.2.93] — 2027-01-01
 
 ### Added

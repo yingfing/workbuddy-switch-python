@@ -105,6 +105,142 @@ def _model_family(mid: str, name: str = "") -> str:
     return "其他"
 
 
+# -- 辅助诊断模型（aux model）-------------------------------------------------
+# 网关出现达到触发等级的日志时，自动叫一个便宜模型来「读日志下诊断」。
+# 工具协议走消息内容 JSON（不依赖 OpenAI tool-calls wire，任何模型都能用）：
+#   {"tool": "read_recent_logs", "limit": 40}
+#   {"tool": "report_analysis", "summary": ..., "cause": ...,
+#    "severity": ..., "suggestion": ...}
+_AUX_RANK = {"debug": 0, "info": 1, "warn": 2, "error": 3}
+_AUX_LEVELS = ("off", "debug", "info", "warn", "error")
+_AUX_COOLDOWN_S = 90          # 连环报错只分析第一炮
+_AUX_MAX_TURNS = 3
+
+_AUX_SYSTEM = (
+    "你是 API 网关的值班辅助诊断模型。网关出现了一条达到触发等级的运行日志，"
+    "请你分析发生了什么。你可以调用两类工具（以纯 JSON 对象回复，不要Markdown）：\n"
+    '1. {"tool": "read_recent_logs", "limit": 40} —— 读取网关最近日志（含触发条目上下文）\n'
+    '2. {"tool": "report_analysis", "summary": "一句话结论", "cause": "根因分析", '
+    '"severity": "info|warn|error", "suggestion": "给运维的建议动作"} —— 提交最终诊断并结束\n'
+    "规则：结论必须有日志证据支撑；最多 3 轮；除 JSON 对象外不要输出任何其他文字。"
+)
+
+
+def _aux_cfg() -> tuple[str, str]:
+    g = (load_config().get("gateway") or {})
+    return (str(g.get("aux_model") or "").strip(),
+            str(g.get("aux_trigger") or "error").strip().lower())
+
+
+def _aux_parse_json(text: str):
+    """剥围栏找 JSON 对象；失败返回 None。"""
+    s = (text or "").strip()
+    if s.startswith("```"):
+        s = s.strip("`")
+        if s.startswith("json"):
+            s = s[4:]
+    start = s.find("{")
+    if start < 0:
+        return None
+    depth = 0
+    for i in range(start, len(s)):
+        if s[i] == "{":
+            depth += 1
+        elif s[i] == "}":
+            depth -= 1
+            if depth == 0:
+                try:
+                    return json.loads(s[start:i + 1])
+                except ValueError:
+                    return None
+    return None
+
+
+def _aux_store(app, analysis: dict) -> None:
+    analysis = {"t": time.strftime("%m-%d %H:%M:%S"), **analysis}
+    app.state.aux_analyses.append(analysis)
+    del app.state.aux_analyses[:-50]
+    try:
+        app.state.gw_log(f"辅助诊断：{str(analysis.get('summary') or '')[:120]}", "info")
+    except Exception:
+        pass
+
+
+def _aux_maybe_trigger(app, level: str, msg: str) -> None:
+    """达到触发等级 → 冷却后起线程跑一次辅助分析。"""
+    model, trigger = _aux_cfg()
+    if not model or trigger not in ("debug", "info", "warn", "error"):
+        return
+    if _AUX_RANK.get(level, 1) < _AUX_RANK.get(trigger, 3):
+        return
+    now = time.time()
+    if now - getattr(app.state, "aux_last_at", 0.0) < _AUX_COOLDOWN_S:
+        return
+    app.state.aux_last_at = now
+    import threading
+    threading.Thread(target=_aux_analyze, args=(app, model, msg),
+                     daemon=True, name="aux-analyze").start()
+
+
+def _aux_analyze(app, model: str, trigger_msg: str) -> None:
+    log = app.state.gw_log
+    try:
+        msgs = [{"role": "system", "content": _AUX_SYSTEM},
+                {"role": "user",
+                 "content": f"触发日志：{trigger_msg}\n请开始分析。"}]
+        for turn in range(_AUX_MAX_TURNS):
+            doc, resp = app.state.pool.chat_failover(
+                {"model": model, "messages": msgs, "stream": False},
+                lane="workbuddy")
+            try:
+                body = _sse_aggregate(resp, model)
+            finally:
+                try:
+                    resp.close()
+                except Exception:
+                    pass
+            text = str((body.get("choices") or [{}])[0]
+                       .get("message", {}).get("content") or "").strip()
+            data = _aux_parse_json(text)
+            if not isinstance(data, dict) or "tool" not in data:
+                _aux_store(app, {"summary": text[:600] or "（模型未按约定返回 JSON）",
+                                 "cause": "", "severity": "warn", "suggestion": "",
+                                 "model": model, "account": getattr(doc, "uid", "")[:12],
+                                 "turns": turn + 1})
+                return
+            tool = str(data.get("tool") or "")
+            if tool == "read_recent_logs":
+                limit = data.get("limit") if isinstance(data.get("limit"), int) else 40
+                lines = [f"{e['t']} [{e['level']}] {e['msg']}"
+                         for e in app.state.gw_events[-max(1, min(limit, 120)):]]
+                msgs.append({"role": "assistant", "content": text})
+                msgs.append({"role": "user",
+                             "content": "工具 read_recent_logs 返回：\n"
+                                        + "\n".join(lines or ["（日志为空）"])})
+                continue
+            if tool == "report_analysis":
+                _aux_store(app, {"summary": str(data.get("summary") or "")[:600],
+                                 "cause": str(data.get("cause") or "")[:600],
+                                 "severity": str(data.get("severity") or "warn")[:10],
+                                 "suggestion": str(data.get("suggestion") or "")[:600],
+                                 "model": model,
+                                 "account": getattr(doc, "uid", "")[:12],
+                                 "turns": turn + 1})
+                return
+            msgs.append({"role": "assistant", "content": text})
+            msgs.append({"role": "user",
+                         "content": f"未知工具 {tool}；只支持 read_recent_logs 与 report_analysis。"})
+        _aux_store(app, {"summary": "辅助模型 3 轮未提交诊断报告", "cause": "",
+                         "severity": "warn",
+                         "suggestion": "该模型可能不擅长 JSON 输出，换一个模型试试",
+                         "model": model, "turns": _AUX_MAX_TURNS})
+    except Exception as exc:
+        try:
+            log(f"辅助诊断失败：{type(exc).__name__}: {exc}", "warn")
+        except Exception:
+            pass
+
+
 def _payload_has_image(payload: dict) -> bool:
     """消息里是否携带图片 part（判定逻辑与 strip_images 同源）。"""
     msgs = payload.get("messages")
@@ -334,10 +470,22 @@ def create_app(pool: AccountPool, api_key: str = "") -> FastAPI:
     app.state.auto_log: list[str] = []
     app.state.auto_total = 0
 
-    def _gw_log(msg: str) -> None:
-        app.state.auto_log.append(f"{time.strftime('%H:%M:%S')}  {msg}")
+    app.state.gw_events: list[dict] = []      # 结构化分级日志（辅助诊断数据源）
+    app.state.aux_analyses: list[dict] = []   # 辅助模型诊断报告（环形 50 条）
+
+    def _gw_log(msg: str, level: str = "info") -> None:
+        line = f"{time.strftime('%H:%M:%S')}  {msg}"
+        app.state.auto_log.append(line)
         del app.state.auto_log[:-200]
         app.state.auto_total += 1
+        lv = level if level in _AUX_RANK else "info"
+        app.state.gw_events.append(
+            {"t": time.strftime("%H:%M:%S"), "level": lv, "msg": str(msg)})
+        del app.state.gw_events[:-500]
+        try:
+            _aux_maybe_trigger(app, lv, str(msg))
+        except Exception:
+            pass
     app.state.gw_log = _gw_log
 
     # -- 客户端调试日志：每个 /v1/* 请求的来龙去脉（环形缓冲 300 条）----------
@@ -1077,7 +1225,7 @@ def create_app(pool: AccountPool, api_key: str = "") -> FastAPI:
                              for m in pool.models()]
             except Exception as exc:
                 # 目录拉取失败不该 500 卡死客户端启动：用旧缓存顶上，没有则空目录
-                _gw_log(f"模型目录刷新失败（沿用缓存）：{type(exc).__name__}: {exc}")
+                _gw_log(f"模型目录刷新失败（沿用缓存）：{type(exc).__name__}: {exc}", "warn")
                 pool_rows = None
             if pool_rows is not None:
                 # 排序 key 只认数值：万一上游把倍率给成字符串，也不能 500 全池
@@ -1485,7 +1633,7 @@ def create_app(pool: AccountPool, api_key: str = "") -> FastAPI:
             # 11128 注解（annotate_denial）的价值全在尾部：留存路径、建议、
             # 「换账号无效」真相——[:160] 曾把它们全砍掉，日志只见前半句
             # 像话说一半。[:800] 保完整注解，又防上游异常巨消息刷爆日志。
-            _gw_log(f"对话失败：{model} → HTTP {exc.status} {exc.code}：{exc.message[:800]}")
+            _gw_log(f"对话失败：{model} → HTTP {exc.status} {exc.code}：{exc.message[:800]}", "error")
             # 失败请求也要入账：封控/限流/失效不进统计的话，健康横幅
             # 就看不见「最近正在报错」，7 日错误率与实时可用率全失真
             LEDGER.record(model=model, provider=lane, error=exc.code)

@@ -1444,6 +1444,27 @@ def create_web_app(pool: AccountPool, api_key: str = "", port: int | None = None
         pool.invalidate_model_cache()          # 模型目录即时刷新
         return _ok({"disabled": ids})
 
+    @app.get("/api/aux/analyses")
+    def aux_analyses():
+        """辅助模型的诊断报告（最近 50 条，新的在后）。"""
+        return _ok(list(getattr(app.state, "aux_analyses", [])))
+
+    @app.post("/api/aux/analyze")
+    async def aux_analyze_now():
+        """手动触发一次辅助诊断（把此刻日志现场交给辅助模型）。"""
+        from .gateway import _aux_analyze
+        model, _trig = (lambda g: (str(g.get("aux_model") or "").strip(),
+                                   str(g.get("aux_trigger") or "error")))(
+            load_config().get("gateway") or {})
+        if not model:
+            return _err("尚未配置辅助诊断模型（设置 → 辅助诊断）")
+        app.state.aux_last_at = time.time()
+        import threading
+        threading.Thread(target=_aux_analyze,
+                         args=(app, model, "手动触发诊断：请分析当前网关状态"),
+                         daemon=True).start()
+        return _ok({"started": True, "model": model})
+
     @app.get("/api/settings/gateway")
     def gateway_settings_get():
         cfg = load_config()
@@ -1459,6 +1480,8 @@ def create_web_app(pool: AccountPool, api_key: str = "", port: int | None = None
             "credits_floor": pool._credits_floor(),
             "port": (cfg.get("web") or {}).get("port") or "",
             "current_port": cur,
+            "aux_model": str((cfg.get("gateway") or {}).get("aux_model") or ""),
+            "aux_trigger": str((cfg.get("gateway") or {}).get("aux_trigger") or "error"),
         })
 
     @app.post("/api/settings/gateway")
@@ -1550,6 +1573,22 @@ def create_web_app(pool: AccountPool, api_key: str = "", port: int | None = None
             result["memory_inject"] = mem
             _log("记忆注入：" + ("已开启——workbuddy 泳道对话自动合并注入账号池全部账号的服务端记忆（每段标注来源账号）。"
                                  if mem else "已关闭——对话不再注入记忆。"))
+
+        if "aux_model" in body or "aux_trigger" in body:
+            from .gateway import _AUX_LEVELS
+            gw_cfg = cfg.setdefault("gateway", {})
+            if "aux_model" in body:
+                m = str(body.get("aux_model") or "").strip()
+                gw_cfg["aux_model"] = m[:120]
+                result["aux_model"] = gw_cfg["aux_model"]
+                _log("辅助诊断模型：" + (m or "（已停用）"))
+            if "aux_trigger" in body:
+                t = str(body.get("aux_trigger") or "error").strip().lower()
+                if t not in _AUX_LEVELS:
+                    return _err(f"aux_trigger 须为 {'/'.join(_AUX_LEVELS)}")
+                gw_cfg["aux_trigger"] = t
+                result["aux_trigger"] = t
+                _log(f"辅助诊断触发等级：{t}" + ("（已停用）" if t == "off" else ""))
 
         if "port" in body and str(body.get("port") or "").strip():
             raw = str(body.get("port")).strip()
