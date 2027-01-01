@@ -136,3 +136,13 @@ WSS wss://www.workbuddy.cn/cf-connect/websocket?untrusted_uid=<uid>
 - 手机端可见性是**全局的**：伪装上线后，手机 App 会看到两台桌面端（真机 + wbspy），注意设备命名区分
 - presence 断线不续报会在 SERVER_ONLINE_WINDOW_MS 后被判离线；心跳异常需自愈逻辑
 - credentials 含 encryptionKeys/signingKeys（keyVersion 撤销机制）——后续若上行报文要求签名，需按 signingKeys 实装（当前 presence/指令收发观测均未强制）
+
+## 附录：云端授权（azp=console）复刻实测（2027-01-01）
+
+| 结论 | 证据 |
+|---|---|
+| 国内/国际端点授权链路都在 | `POST {workbuddy.cn \| workbuddy.ai}/v2/plugin/login/send-sms` 均 200；ai 端点 `/v2/plugin/login/token` 错码返回业务错误 14704（链路完整） |
+| 桌面登录 token 本身就是 azp=console | 实存登录文档：`azp=console`、`login_method=qq`、`terminal_type=desktop`、`token_source=enterprise_switch`；/tmp/app_tok.json（copilot.tencent.com realm）同样 azp=console |
+| 免短信捷径 | 主凭据 token azp=console 时直接当 console 三件套（0.2.101 `_console_fields` 捷径）；短信换票仅是兜底 |
+| 国际版 | 按钮+区域路由恢复（0.2.101），origin 按 `document.workbuddy_origin` |
+| 桌面端逆向 | 5.11.8 deb（linux-x64-deb 渠道，update API 唯一 linux key）app.asar 已解 `/tmp/wb511_asar`；登录态获取走系统浏览器 OAuth（Keycloak realm copilot），主进程 account.js 无 azp 逻辑（azp 由 OAuth client 决定，桌面端直接复用 console client） |
