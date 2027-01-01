@@ -2,6 +2,16 @@
 
 全部 notable 变更按版本倒序记录。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。
 
+## [0.2.92] — 2027-01-01
+
+### Added
+- **Cline 余额/用量补齐（协议取自 cline/cline 官方 SDK 源码）**：
+  GET /api/v1/users/me → GET /api/v1/users/{uid}/balance（{balance}，美元计价），
+  /api/v1/users/{uid}/usages 逐条 creditsUsed 流水。ClineClient 新增 credits()/usage()，
+  cline 渠道声明 credits 能力——面板余额页现在能直接看到 Cline 剩余一次性额度，
+  烧穿同样进积分降级/阈值标红机制。GitHub 搜罗确认社区逆向项目
+  （Cline-api-worker 等）只覆盖 chat+models，余额端点为网关独有。
+
 ## [0.2.91] — 2027-01-01
 
 ### Added

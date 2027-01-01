@@ -1453,6 +1453,74 @@ class ClineClient:
             out.append(row)
         return out
 
+    def credits(self) -> dict:
+        """Cline 账户余额（美元计价 credits，只读不消耗）。
+
+        协议对照 cline/cline 官方仓库 sdk/packages/core/src/account/
+        cline-account-service.ts（v2027 实测源码）：
+          GET /api/v1/users/me                       → {id}
+          GET /api/v1/users/{uid}/balance            → {balance: number}
+        鉴权与对话同源（Bearer workos:<token>）。
+        """
+        if not self.doc.token:
+            raise UpstreamError(401, "credential_required", "请先完成网页登录授权。")
+
+        def _get(path: str) -> dict:
+            resp = self.http.get(f"{CLINE_API}{path}", headers=self._headers(),
+                                 timeout=TIMEOUT, allow_redirects=False)
+            if resp.status_code in (401, 403):
+                raise UpstreamError(401, "upstream_auth_expired",
+                                    "Cline 登录凭据已失效，请重新登录。")
+            if not resp.ok:
+                raise UpstreamError(502, "upstream_error",
+                                    f"Cline {path} 不可用（HTTP {resp.status_code}）。")
+            try:
+                return resp.json()
+            except ValueError as exc:
+                raise UpstreamError(502, "upstream_error",
+                                    "Cline 余额响应无法解析。") from exc
+
+        me = _get("/api/v1/users/me")
+        uid = str((me or {}).get("id") or "").strip()
+        if not uid:
+            raise UpstreamError(502, "upstream_error", "Cline users/me 未返回用户 id。")
+        bal = _get(f"/api/v1/users/{uid}/balance")
+        try:
+            total = float(bal.get("balance"))
+        except (TypeError, ValueError):
+            raise UpstreamError(502, "upstream_error", "Cline balance 字段无法解析。")
+        return {"total": total, "currency": "USD",
+                "packages": [{"kind": "oneoff", "remain": total}]}
+
+    def usage(self) -> list[dict]:
+        """最近用量流水（官方 /usages，creditsUsed 逐条）。"""
+        if not self.doc.token:
+            raise UpstreamError(401, "credential_required", "请先完成网页登录授权。")
+        resp = self.http.get(f"{CLINE_API}/api/v1/users/me", headers=self._headers(),
+                             timeout=TIMEOUT, allow_redirects=False)
+        if resp.status_code in (401, 403):
+            raise UpstreamError(401, "upstream_auth_expired", "Cline 登录凭据已失效，请重新登录。")
+        try:
+            uid = str((resp.json() or {}).get("id") or "").strip()
+        except ValueError as exc:
+            raise UpstreamError(502, "upstream_error", "Cline users/me 无法解析。") from exc
+        if not uid:
+            raise UpstreamError(502, "upstream_error", "Cline users/me 未返回用户 id。")
+        resp = self.http.get(f"{CLINE_API}/api/v1/users/{uid}/usages",
+                             headers=self._headers(), timeout=TIMEOUT,
+                             allow_redirects=False)
+        if resp.status_code in (401, 403):
+            raise UpstreamError(401, "upstream_auth_expired", "Cline 登录凭据已失效，请重新登录。")
+        if not resp.ok:
+            raise UpstreamError(502, "upstream_error",
+                                f"Cline usages 不可用（HTTP {resp.status_code}）。")
+        try:
+            data = resp.json()
+        except ValueError as exc:
+            raise UpstreamError(502, "upstream_error", "Cline usages 无法解析。") from exc
+        items = data.get("items") if isinstance(data, dict) else None
+        return [it for it in (items or []) if isinstance(it, dict)]
+
     def chat(self, payload: dict) -> requests.Response:
         """发起点对话（OpenAI 兼容透传，强制流式以统一网关聚合路径）。"""
         if not self.doc.token:

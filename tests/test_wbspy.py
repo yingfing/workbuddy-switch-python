@@ -12842,3 +12842,43 @@ class TestModelFamily(unittest.TestCase):
         # 直接验证 _with_rate 所在构建路径的 family 字段过重；轻量验证聚合行也带
         from wbspy.gateway import _model_family as f
         self.assertTrue(f("kimi-k3"))
+
+
+class TestClineCredits(unittest.TestCase):
+    """Cline 余额/用量（官方 cline-account-service 协议）：me→balance 两跳。"""
+
+    def _client(self, responses):
+        from unittest.mock import MagicMock
+        from wbspy.upstream import ClineClient
+        doc = MagicMock()
+        doc.token = "tok123"          # 无 workos: 前缀 → 自动补
+        c = ClineClient.__new__(ClineClient)
+        c.doc = doc
+        c.http = MagicMock()
+
+        def get(url, **kw):
+            r = MagicMock()
+            r.status_code, r.ok = 200, True
+            r.json.return_value = responses[url]
+            assert f"Bearer workos:tok123" == kw["headers"]["Authorization"]
+            return r
+        c.http.get.side_effect = get
+        return c
+
+    def test_credits_balance_flow(self):
+        from wbspy.upstream import CLINE_API
+        c = self._client({
+            f"{CLINE_API}/api/v1/users/me": {"id": "u-1", "email": "x"},
+            f"{CLINE_API}/api/v1/users/u-1/balance": {"balance": 3.75},
+        })
+        out = c.credits()
+        self.assertEqual(out["total"], 3.75)
+        self.assertEqual(out["currency"], "USD")
+
+    def test_usage_items(self):
+        from wbspy.upstream import CLINE_API
+        c = self._client({
+            f"{CLINE_API}/api/v1/users/me": {"id": "u-1"},
+            f"{CLINE_API}/api/v1/users/u-1/usages": {"items": [{"creditsUsed": 0.1}]},
+        })
+        self.assertEqual(c.usage()[0]["creditsUsed"], 0.1)

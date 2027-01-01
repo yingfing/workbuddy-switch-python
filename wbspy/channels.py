@@ -99,7 +99,7 @@ CHANNELS: dict[str, Channel] = {c.id: c for c in (
     Channel("cline", "Cline", "Cline Bot", "browser",
             login_kind="cline-device", origin="https://cline.bot",
             note="绑定 GitHub 账号后送美元计价免费额度；OpenAI 兼容 API（api.cline.bot）可直接调模型",
-            capabilities=("chat", "models", "refresh"), unit="dollars", welfare=("oneoff",)),
+            capabilities=("chat", "models", "refresh", "credits"), unit="dollars", welfare=("oneoff",)),
     Channel("loomy", "Loomy", "讯飞星火", "qr",
             login_kind="loomy-wechat", origin="https://xinghuo.xfyun.cn",
             note="星火模型每日免费额度 + 每日签到（points/first-login，幂等）；会话约 14 天无续期，失效需重扫",
