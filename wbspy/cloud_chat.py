@@ -49,6 +49,21 @@ SEND_TIMEOUT_S = 180.0
 HEARTBEAT_S = 25.0
 
 MODELS_DATA = Path(__file__).parent / "data" / "cloud-models.json"
+MODELS_REMOTE_CACHE = Path(__file__).parent / "data" / "cloud-models-remote.json"
+MODELS_REFRESH_TTL_S = 6 * 3600  # 远端刷新间隔，6 小时足够适应运营活动调整
+
+# /v3/config 需要完整桌面端指纹（UA 版本必须与 X-Client-Version 一致，
+# 否则 400 "check ua, get coding copilot version error"）。
+CONFIG_HEADERS = {
+    "User-Agent": "WorkBuddy/5.11.8 WorkBuddy/5.11.8 CLI/2.176.0",
+    "Accept": "application/json, text/plain, */*",
+    "X-Requested-With": "XMLHttpRequest",
+    "X-Client-Version": "5.11.8",
+    "X-Client-Platform": "linux",
+    "X-Client-Product": "WorkBuddy",
+    "X-Domain": "www.workbuddy.cn",
+    "X-Product": "SaaS",
+}
 
 
 def _load_default_models() -> list[dict]:
@@ -83,6 +98,57 @@ def _load_default_models() -> list[dict]:
 DEFAULT_MODELS = _load_default_models()
 
 
+def _remote_cache_fresh() -> list[dict] | None:
+    """读远端模型表缓存（带 TTL），过期/缺失返回 None。"""
+    try:
+        cache = json.loads(MODELS_REMOTE_CACHE.read_text(encoding="utf-8"))
+        ts = cache.get("ts", 0)
+        items = cache.get("models")
+        if items and time.time() - ts < MODELS_REFRESH_TTL_S:
+            return items
+    except (OSError, json.JSONDecodeError, ValueError):
+        pass
+    return None
+
+
+def fetch_models_remote(token: str, origin: str = DEFAULT_ORIGIN,
+                        timeout: float = 15.0) -> list[dict] | None:
+    """从服务端 /v3/config 拉最新模型表（含倍率/档位/推理等级）。
+
+    成功后写 cloud-models-remote.json 缓存（含时间戳）并返回列表；
+    失败返回 None（调用方退回快照）。这是官方动态配置源——
+    元旦等运营活动改倍率/上线新模型时服务端改这里即可生效。
+    """
+    try:
+        r = requests.get(f"{origin}/v3/config",
+                         headers={**CONFIG_HEADERS,
+                                  "Authorization": f"Bearer {token}"},
+                         verify=False, timeout=timeout)
+        data = r.json().get("data") or {}
+        # 会话可见模型 = 带 credits 倍率字段的条目（内部/补全/视频/图像模型无该字段）。
+        # 元旦等运营活动会下发 *-paid 低倍率档与新模型，此处天然动态适应。
+        items = [m for m in (data.get("models") or []) if m.get("credits")]
+        if not items:
+            return None
+        MODELS_REMOTE_CACHE.write_text(
+            json.dumps({"ts": time.time(), "models": items},
+                       ensure_ascii=False), encoding="utf-8")
+        return items
+    except Exception:
+        return None
+
+
+def load_models(token: str, origin: str = DEFAULT_ORIGIN) -> list[dict]:
+    """模型表加载顺序：远端缓存(TTL 内) → 远端拉取 → 静态快照 → 最小三档。"""
+    fresh = _remote_cache_fresh()
+    if fresh:
+        return fresh
+    remote = fetch_models_remote(token, origin)
+    if remote:
+        return remote
+    return DEFAULT_MODELS
+
+
 class CloudChatError(MobileGatewayError):
     """云端会话收发失败。"""
 
@@ -110,7 +176,7 @@ class CloudExecutor:
         self.doc = _DocShim(token, uid, origin)
         self.device_name = device_name
         self.on_prompt = on_prompt
-        self.models = models or DEFAULT_MODELS
+        self.models = models or load_models(token, origin)
         self.log = log
         self.device_id = f"wbspy-lite-{uuid_mod.uuid4().hex[:12]}"
         self._ws: CentrifugeWs | None = None
