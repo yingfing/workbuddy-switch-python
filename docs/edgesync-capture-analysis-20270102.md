@@ -75,3 +75,67 @@ AAD 穷举（channel/msgId/eventId/traceOperation 等）与常见 HKDF 派生（
 1. asar JS 里定位密钥派生/AAD → 打通 cf-publish 自实现（lite 直发云端会话）；
 2. lite 增量：busy 探测 + 积分包余量进状态屏、会话改名 REST、token/refresh 自动续期；
 3. 原始抓包已打包上传网盘「临时文件」（1610 条全量）。
+
+## 七、补记（2027-01-02 下午）：动态配置源与版本渠道
+
+### 7.1 模型表动态源：GET /v3/config
+
+模型表**不是**静态内置——官方由服务端 `GET https://www.workbuddy.cn/v3/config`
+下发（约 55KB JSON）。请求需完整桌面端指纹，缺一即 400
+`code=12403 "check ua, get coding copilot version error"`：
+
+```
+User-Agent: WorkBuddy/5.11.8 WorkBuddy/5.11.8 CLI/2.176.0   ← 版本须与 X-Client-Version 一致
+X-Requested-With: XMLHttpRequest
+X-Client-Version: 5.11.8
+X-Client-Platform: linux
+X-Client-Product: WorkBuddy
+X-Domain: www.workbuddy.cn
+X-Product: SaaS
+Authorization: Bearer <accessToken>
+```
+
+- `data.models[]`：全量模型定义（抓包 79 条），**带 `credits` 倍率字段的才是
+  会话可见模型**（内部/补全/视频/图像模型无此字段）；另有 `modelTiers[]`
+  （订阅优先调度徽标，非模型清单）。
+- **运营动态适应实测**：2027-01-02（元旦）比对 01-01 快照，服务端已下发
+  `hy4.1-flash-paid`（x0.03）/`deepseek-v4.1-flash-paid`（x0.11）/
+  `glm-5.3-flash-paid`（x0.08）等活动折扣档及 24 个新增模型——
+  官方改倍率/上新模型只动服务端配置。
+- 网关已实装：`cloud_chat.py fetch_models_remote()/load_models()`，
+  远端 → 6h TTL 缓存 → 静态快照 → 最小三档 四级回退。
+
+### 7.2 桌面客户端版本渠道：GET /v2/update
+
+更新 feed：`GET https://copilot.tencent.com/v2/update?platform=<client>&version=<cur>`
+（UpdateService，Squirrel/NSIS）：
+
+- client 组装规则：`${prefix}-${platform}-${arch}`，prefix 经
+  `resolveUpdateClientTypePrefix` 归一为 `workbuddy`；
+- 实测仅 darwin 渠道有投放（`workbuddy-darwin-arm64` / `workbuddy-darwin-x64`），
+  win/linux 平台名服务端 10001 invalid platform；
+- 响应：`{version, productVersion, url(下载直链), sha256hash, timestamp}`；
+- 实测最新 `5.13.2.46730741`（2027-01-02），对比桌面端 5.11.8 已落后两个小版本。
+- 网关已实装改版监测：`client_version.py` + `GET /api/client/version`
+  + lite 页改版提示条（6h 缓存，点击确认落库）。
+
+### 7.3 积分活动接口清单（accessToken 可直调）
+
+| 接口 | 用途 | 状态（2027-01-02） |
+| --- | --- | --- |
+| `POST /v2/billing/meter/checkin-activity-status` | 签到状态（streak_days/daily_credit/total_credits） | 活跃，100 积分/天，连签 74 天，累计 7400 |
+| `POST /v2/billing/meter/daily-checkin` | 签到领取（幂等，重复 10001「今天已签到」） | ✅ |
+| `GET /v2/activity/growth/buddy/info` | Buddy 宠物（拿铁喵 R·氛围调节师） | 活跃 |
+| `GET /portal/activity/share/info?activity_code=campaign_share_referral` | 分享裂变（3 好友 30 积分） | 至 2027-12-31 |
+| `GET /v2/activity/ambassador/status` | 大使资格 | isAmbassador=false |
+| `GET /v2/billing/meter/get-user-resource-{summary,free-packages}` | 积分/套餐余量 | — |
+
+活动横幅另见「New Year Double Rewards」（`/act/new-year-promotion-2027`）与
+2026 Buddy App 年度投票（无积分）。
+
+### 7.4 运维注意事项
+
+- 网关直连请求在 mitm 透明劫持环境下需信任 mitm CA
+  （`REQUESTS_CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt`，`__init__.py` 已注入）；
+- git push 遇 502 时按 runbook 临时摘除 443 REDIRECT 规则再推；
+- 签到托管属网关既有能力（`wbspy auto` / `checkin_sweep`），无需脚本化。
