@@ -1,3 +1,5 @@
+import os
+os.environ.setdefault("REQUESTS_CA_BUNDLE", "/etc/ssl/certs/ca-certificates.crt")
 """WorkBuddy Switch — Python 重制版（wbspy）
 
 基于 koi128bit/WorkBuddy-Switch 核心协议的独立 Python 实现：

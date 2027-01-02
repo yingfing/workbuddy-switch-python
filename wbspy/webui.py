@@ -268,6 +268,22 @@ def create_web_app(pool: AccountPool, api_key: str = "", port: int | None = None
         from .update import check_update
         return _ok(check_update())
 
+    @app.get("/api/client/version")
+    def api_client_version():
+        """桌面客户端改版监测：最新版本号 vs 上次已确认版本。"""
+        from .client_version import check
+        return _ok(check())
+
+    @app.post("/api/client/version/ack")
+    async def api_client_version_ack(request):
+        """用户看过改版提示后确认落库，不再重复提示。"""
+        from .client_version import acknowledge
+        body = await request.json()
+        v = str(body.get("version") or "")
+        if v:
+            acknowledge(v)
+        return _ok({"ack": v})
+
     if (STATIC_DIR / "index.html").exists():
         app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 

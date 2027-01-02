@@ -70,6 +70,9 @@ nav button.on{color:var(--acc);font-weight:600}
 <body>
 <header><b>wbspy lite</b><span class="pill" id="ver"></span><span class="sp"></span>
   <button class="gear" onclick="toggleSettings()">⚙</button></header>
+<div id="cv-banner" style="display:none;margin:8px 12px;padding:8px 12px;border-radius:8px;background:#fff7e6;color:#8a5a00;font-size:13px;cursor:pointer" onclick="ackClientVersion()">
+  ⚠ 桌面客户端已改版：<b id="cv-text"></b>（协议可能有变，点击确认提示）
+</div>
 <main>
   <!-- 状态 -->
   <section class="view on" id="v-dash">
@@ -421,6 +424,25 @@ async function cleanupCloud(){
   }catch(e){alert('清理失败：'+e.message)}
 }
 
+/* ---- 客户端改版监测 ---- */
+async function checkClientVersion(){
+  try{
+    const r=await (await api('/api/client/version')).json();
+    if(r.ok&&r.data.changed){
+      document.getElementById('cv-text').textContent=
+        `${r.data.seen} → ${r.data.latest}`;
+      document.getElementById('cv-banner').style.display='block';
+    }
+  }catch(e){}
+}
+async function ackClientVersion(){
+  try{
+    const v=document.getElementById('cv-text').textContent.split(' → ')[1];
+    if(v)await api('/api/client/version/ack',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({version:v})});
+  }catch(e){}
+  document.getElementById('cv-banner').style.display='none';
+}
+
 /* ---- init ---- */
 async function init(){
   // 网关密钥自动取（/api 与 /v1 同信任级别；手输过则以手输为准）
@@ -431,6 +453,7 @@ async function init(){
     }catch(e){}
   }
   go('dash');loadDash();loadModels().then(()=>bindSess(curSess()));
+  checkClientVersion();
 }
 init();
 </script>
