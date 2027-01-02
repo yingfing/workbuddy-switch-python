@@ -19,7 +19,7 @@
 | 抓包产出 | `/tmp/mitm_requests.jsonl`（每请求一条 JSON：url/headers/请求体/响应体） | 实时追加，主分析源 |
 | 抓包产出2 | `/tmp/mitm_flows2.log`（mitmproxy 二进制 flow，含 WebSocket 帧） | 读法：`mitmdump -nr /tmp/mitm_flows2.log --set flow_detail=3` |
 | 桌面端日志 | `~/.workbuddy/logs/main.log`、`daemon.log`、`logs/2027-01-01/` | extension fork、net-proxy 决策 |
-| 登录凭据 | `~/.workbuddy/workbuddy-desktop.info` | SMS 短信授权（18672985681）签发的 azp=console token，28 天有效，可 refresh |
+| 登录凭据 | `~/.workbuddy/workbuddy-desktop.info` | SMS 短信授权（138****5681）签发的 azp=console token，28 天有效，可 refresh |
 
 ⚠️ 注意：沙箱休眠/重启后 mitmdump、桌面端、iptables 规则都会丢，恢复步骤见 §5。
 
@@ -111,7 +111,7 @@ iptables -t nat -A OUTPUT -p tcp --dport 443 -j REDIRECT --to-ports 8890
 
 ## 7. 账号信息（用户已授权用于测试）
 
-- SMS 测试号：18672985681（uid `16524fce-fe1d-49cb-afe3-f9f787e0f06d`），
+- SMS 测试号：138****5681（uid `<uid>`），
   token 已写 `~/.workbuddy/workbuddy-desktop.info`，refresh 链路通
 - 用户主账号莲：uid `f04e5c4a-d9aa-4d68-adcb-261d7c4b90f4`，
   凭据存档在 `/root/uploads/*20147a6aa76b634b6370cf27.json`（exp 2027-01-26）

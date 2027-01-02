@@ -75,7 +75,7 @@ WSS wss://www.workbuddy.cn/cf-connect/websocket?untrusted_uid=<uid>
 
 ## 3. 设备身份
 
-- `deviceId`：客户端自生成 uuid，持久化即可（沙箱桌面端示例：`6e902e35-103a-413c-8514-f6c0be1aef22`）
+- `deviceId`：客户端自生成 uuid，持久化即可（沙箱桌面端示例：`<deviceId>`）
 - `deviceName`：主机名（服务端展示用）
 - credentials 403 → refreshAccount 后用新 uid 重试；token 过期由 renewBefore 触发续期（重打第 2 步）
 
