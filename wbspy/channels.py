@@ -66,9 +66,9 @@ CHANNELS: dict[str, Channel] = {c.id: c for c in (
             welfare=("daily", "monthly", "activity")),
     Channel("workbuddy", "WorkBuddy 国际版", "腾讯", "browser+local",
             origin="https://www.workbuddy.ai", auth_platform="workbuddy-ai",
-            note="独立端点与账号体系，积分与国内版不互通；后端没有每日签到接口",
+            note="独立端点与账号体系，积分与国内版不互通；签到开关由服务端下发，开启即自动跟签",
             credits_status=True, login_kind="workbuddy-state", welfare=("activity",),
-            capabilities=("chat", "models", "refresh", "credits")),
+            capabilities=("chat", "models", "refresh", "checkin", "credits")),
     # --- 扫码直登（协议级二维码轮询，来自 dsh-xdpool channel pack）---
     Channel("raccoon", "Raccoon", "商汤", "qr",
             origin="https://api.raccoon.sensetime.com",

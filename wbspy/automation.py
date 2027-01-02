@@ -65,6 +65,30 @@ def run_once(doc: Document, log: Callable[[str], None] = print,
     if pool is not None and pool.auth_expired_of(doc):
         summary["skip"] = "登录授权已失效（已在面板标记），重新扫码授权后自动恢复"
         return summary
+    if doc.channel_id in ("workbuddy", "workbuddy-global"):
+        # WorkBuddy 国际版：签到开关由服务端下发（isCheckinDisabled），自适应探测
+        client = WorkBuddyClient(doc)
+        log(f"· {doc.label()}：")
+        try:
+            if client.checkin_status().get("checked_in"):
+                summary["checkin"] = "今日已签"
+            else:
+                r = client.checkin()
+                summary["checkin"] = "已签" if r.get("already") else f"+{r.get('credit')} 积分"
+            log(f"    checkin: {summary['checkin']}")
+        except UpstreamError as exc:
+            if exc.message == "inactive":
+                summary["checkin"] = "skip：服务端未开放签到"
+                log("    checkin: 服务端未开放，跳过")
+            elif exc.status == 401 and pool is not None:
+                pool.mark_auth_expired(doc, source="签到")
+                summary["checkin"] = f"失败：{exc.message}"
+            else:
+                summary["checkin"] = f"失败：{exc.message}"
+                log(f"    checkin: 失败 - {exc.message}")
+        except Exception as exc:
+            summary["checkin"] = f"失败：{exc}"
+        return summary
     if doc.channel_id != "buddy":
         # 非 WorkBuddy 渠道：各渠道专用签到客户端（benefits.py），本身幂等
         from .benefits import checkin_other
@@ -323,6 +347,18 @@ def checkin_sweep(documents: list[Document],
         if "checkin" not in doc.capabilities or not doc.api_ready:
             continue
         try:
+            if doc.channel_id in ("workbuddy", "workbuddy-global"):
+                # 国际版：服务端未开放签到（inactive）时静默跳过
+                client = WorkBuddyClient(doc)
+                st = client.checkin_status()
+                if st.get("checked_in"):
+                    continue
+                r = client.checkin()
+                got = f"+{r.get('credit')} 积分" if not r.get("already") else "补签成功"
+                out[doc.uid] = got
+                log(f"· {doc.label()}：轮询补签 {got}")
+                acted = True
+                continue
             if doc.channel_id != "buddy":
                 # 非 WorkBuddy 渠道：状态与领取合在签到客户端里，幂等
                 from .benefits import sweep_other
@@ -345,6 +381,8 @@ def checkin_sweep(documents: list[Document],
             log(f"· {doc.label()}：轮询补签 {got}")
             acted = True
         except Exception as exc:
+            if "inactive" in str(exc) or "尚未开放" in str(exc):
+                continue                     # 服务端未开放签到，静默
             out[doc.uid] = f"失败：{exc}"
             log(f"· {doc.label()}：签到查询失败 - {exc}")
             acted = True
