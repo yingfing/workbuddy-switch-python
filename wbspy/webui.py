@@ -387,9 +387,11 @@ def create_web_app(pool: AccountPool, api_key: str = "", port: int | None = None
                 # 「查询余额」落盘的积分缓存（None = 从未查询）
                 "credits": total if isinstance(total, (int, float))
                            and not isinstance(total, bool) else None,
-                # 云端会话授权状态（azp=console token 是否已落盘）
+                # 云端会话授权状态：console token 已落盘，或主凭据本身就是
+                # azp=console（QQ 登录直出捷径，无需短信授权）
                 "console_ready": bool(
-                    ((d.raw.get("auth") or {}).get("consoleToken"))),
+                    ((d.raw.get("auth") or {}).get("consoleToken"))
+                    or _console_azp_ready(d)),
             })
         # 组内按用户拖拽保存的顺序返回（组间保持原顺序）——前端展示顺序
         # 即拖拽基准，拖完 POST 回来即可
@@ -597,6 +599,14 @@ def create_web_app(pool: AccountPool, api_key: str = "", port: int | None = None
         return _ok({"uid": uid, "expires_at": fields.get("consoleExpiresAt")})
 
     # -- 云端会话（lite「官方」第四屏）----------------------------------------
+
+    def _console_azp_ready(doc) -> bool:
+        """主凭据 token 是否 azp=console（QQ 登录直出，免短信授权）。"""
+        try:
+            from .cloud_sessions import _azp_of
+            return _azp_of(getattr(doc, "token", "")) == "console"
+        except Exception:
+            return False
 
     def _cloud_convs_client():
         from .cloud_sessions import CloudConversations, _console_fields
