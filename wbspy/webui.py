@@ -658,6 +658,86 @@ def create_web_app(pool: AccountPool, api_key: str = "", port: int | None = None
                 total["errors"].append(e)
         return _ok(total)
 
+    # -- 云端 executor（lite 自主收发云端会话，2027-01-02 协议破解后新增）---
+    # wbspy 以自己的设备身份注册为 executor：手机/网页把任务派给「这台
+    # 电脑」时，云端把 sendPrompt 发到 executor:<deviceId>，wbspy 用账号池
+    # 作答并按官方 session/update 形状流式回推 convmsg 通道（见
+    # docs/edgesync-lite-integration-20270102.md）。
+
+    app.state.cloud_executor = None
+    app.state.cloud_executor_stop = threading.Event()
+
+    def _cloud_executor_status() -> dict:
+        ex = app.state.cloud_executor
+        if ex is None:
+            return {"running": False, "device_id": "", "error": ""}
+        alive = bool(getattr(ex, "_thread", None) and ex._thread.is_alive())
+        return {"running": alive,
+                "device_id": getattr(ex, "device_id", ""),
+                "error": getattr(ex, "last_error", ""),
+                "uid": getattr(getattr(ex, "doc", None), "uid", "")}
+
+    def _cloud_prompt_runner(text: str, conversation_id: str, model: str):
+        """on_prompt 回调：走账号池作答，按增量 yield（lite 流式回推）。"""
+        payload = {"messages": [{"role": "user", "content": text}],
+                   "stream": False}
+        if model:
+            payload["model"] = model
+        try:
+            _doc, resp = pool.chat_failover(
+                payload, session=f"cloud:{conversation_id or ''}")
+        except Exception as exc:                       # noqa: BLE001
+            yield f"抱歉，作答失败：{exc}"
+            return
+        body = resp.json()
+        try:
+            content = body["choices"][0]["message"]["content"]
+        except (KeyError, IndexError, TypeError):
+            content = str(body)[:500]
+        for i in range(0, len(content), 40):           # 40 字一片，像流式
+            yield content[i:i + 40]
+
+    @app.get("/api/cloud/executor")
+    def cloud_executor_get():
+        return _ok(_cloud_executor_status())
+
+    @app.post("/api/cloud/executor/start")
+    def cloud_executor_start():
+        from .cloud_chat import CloudExecutor
+        from .cloud_sessions import _console_fields
+        if _cloud_executor_status()["running"]:
+            return _ok(_cloud_executor_status())
+        doc = next((d for d in pool.documents.values()
+                    if _console_fields(d)[0]), None)
+        if doc is None:
+            raise HTTPException(
+                428, "尚未云端授权：请先在账号页完成短信验证（云端执行需要 console token）")
+        token, _refresh, _exp = _console_fields(doc)
+        ex = CloudExecutor(token, doc.uid, origin=_doc_origin(doc),
+                           device_name="wbspy-lite",
+                           on_prompt=_cloud_prompt_runner,
+                           log=_log)
+        try:
+            ex.start()
+        except Exception as exc:                       # noqa: BLE001
+            app.state.cloud_executor = None
+            raise HTTPException(502, f"云端 executor 启动失败：{exc}")
+        app.state.cloud_executor = ex
+        _log(f"云端执行已开启：设备 {ex.device_id}（在手机「选择设备」里选它）")
+        return _ok(_cloud_executor_status())
+
+    @app.post("/api/cloud/executor/stop")
+    def cloud_executor_stop():
+        ex = app.state.cloud_executor
+        if ex is not None:
+            try:
+                ex.close()
+            except Exception:
+                pass
+            app.state.cloud_executor = None
+            _log("云端执行已关闭")
+        return _ok({"running": False})
+
     # -- 自动化 ---------------------------------------------------------------
 
     app.state.auto_running = False

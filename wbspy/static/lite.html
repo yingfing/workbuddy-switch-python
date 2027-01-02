@@ -112,6 +112,13 @@ nav button.on{color:var(--acc);font-weight:600}
       <b style="flex:1;font-size:14px">云端会话</b>
       <button class="btn ghost" id="cloudCleanBtn" onclick="cleanupCloud()">🧹 清理</button>
     </div>
+    <div class="sec" style="margin-top:0">
+      <div style="display:flex;align-items:center;gap:8px">
+        <b style="flex:1;font-size:13px">云端执行（wbspy 当 executor）</b>
+        <button class="btn ghost" id="execBtn" onclick="toggleExec()">开启</button>
+      </div>
+      <div id="execStatus" class="empty" style="padding:6px 0">检查中…</div>
+    </div>
     <div id="cloudList"><div class="empty">加载中…</div></div>
     <div id="cloudDetail" style="display:none">
       <div style="display:flex;align-items:center;gap:8px;margin-bottom:10px">
@@ -156,7 +163,7 @@ function go(v,btn){
   if(v==='dash')loadDash();
   if(v==='auto')loadAuto();
   if(v==='chat'){renderSess();bindSess(curSess());}
-  if(v==='cloud')loadCloud();
+  if(v==='cloud'){loadCloud();loadExec();}
 }
 function toggleSettings(){$('settings').classList.toggle('on');
   $('s-panel').value=panelKey();$('s-gw').value=gwKey();}
@@ -336,6 +343,26 @@ $('chatin').addEventListener('keydown',e=>{
 
 /* ---- 官方会话（云端只读浏览） ---- */
 function esc(s){return String(s||'').replace(/</g,'&lt;').replace(/"/g,'&quot;')}
+async function loadExec(){
+  try{
+    const r=await (await api('/api/cloud/executor')).json();
+    if(!r.ok){$('execStatus').textContent='状态查询失败';return;}
+    const d=r.data;
+    $('execBtn').textContent=d.running?'关闭':'开启';
+    $('execStatus').textContent=d.running
+      ?`运行中 · ${d.device_id}（在手机「连接电脑端-选择设备」里选它）`
+      :(d.error?('已停止：'+d.error):'未开启——开启后在手机选择设备里会出现 wbspy-lite');
+  }catch(e){$('execStatus').textContent='查询失败：'+e}
+}
+async function toggleExec(){
+  const on=$('execBtn').textContent==='关闭';
+  $('execBtn').disabled=true;
+  try{
+    const r=await (await api('/api/cloud/executor/'+(on?'stop':'start'),{method:'POST',body:'{}'})).json();
+    if(!r.ok)throw new Error(r.detail||r.message||'失败');
+  }catch(e){alert((on?'停止':'开启')+'失败：'+e.message)}
+  $('execBtn').disabled=false;loadExec();
+}
 async function loadCloud(){
   if($('cloudDetail').style.display==='block')return;   // 详情页打开时不刷新
   try{

@@ -28,6 +28,7 @@ import threading
 import time
 import uuid as uuid_mod
 import zlib
+from pathlib import Path
 from typing import Any, Callable
 
 import requests
@@ -47,27 +48,39 @@ DEFAULT_ORIGIN = "https://www.workbuddy.cn"
 SEND_TIMEOUT_S = 180.0
 HEARTBEAT_S = 25.0
 
-# executor 默认模型目录（wb:models:list 应答；与官方字段对齐的必要子集）
-DEFAULT_MODELS = [
-    {"id": "fast-model", "name": "快速", "vendor": "f",
-     "maxInputTokens": 300000, "maxOutputTokens": 48000,
-     "supportsToolCall": True, "supportsImages": True,
-     "supportsReasoning": True, "onlyReasoning": False,
-     "isDefault": False, "credits": "x0.15", "temperature": 1,
-     "custom": False},
-    {"id": "balanced-model", "name": "均衡", "vendor": "f",
-     "maxInputTokens": 300000, "maxOutputTokens": 48000,
-     "supportsToolCall": True, "supportsImages": True,
-     "supportsReasoning": True, "onlyReasoning": False,
-     "isDefault": True, "credits": "x0.50", "temperature": 1,
-     "custom": False},
-    {"id": "deep-model", "name": "极致", "vendor": "f",
-     "maxInputTokens": 300000, "maxOutputTokens": 48000,
-     "supportsToolCall": True, "supportsImages": True,
-     "supportsReasoning": True, "onlyReasoning": False,
-     "isDefault": False, "credits": "x2.00", "temperature": 1,
-     "custom": False},
-]
+MODELS_DATA = Path(__file__).parent / "data" / "cloud-models.json"
+
+
+def _load_default_models() -> list[dict]:
+    """官方 wb:models:list 完整表（22 个模型，2027-01-02 抓包解密固化）。
+
+    字段：倍率 credits、输入/输出 tokens、上下文档位 contextWindow、
+    推理等级 reasoning.supportedEfforts、图片支持 supportsImages 等。
+    文件缺失时退回最小三档，保证 executor 永远能应答。
+    """
+    try:
+        data = json.loads(MODELS_DATA.read_text(encoding="utf-8"))
+        if isinstance(data, list) and data:
+            return data
+    except (OSError, json.JSONDecodeError):
+        pass
+    return [
+        {"id": "fast-model", "name": "快速", "vendor": "f",
+         "maxInputTokens": 300000, "maxOutputTokens": 48000,
+         "supportsToolCall": True, "supportsImages": True,
+         "supportsReasoning": True, "credits": "x0.15", "custom": False},
+        {"id": "balanced-model", "name": "均衡", "vendor": "f",
+         "maxInputTokens": 300000, "maxOutputTokens": 48000,
+         "supportsToolCall": True, "supportsImages": True,
+         "supportsReasoning": True, "credits": "x0.50", "isDefault": True,
+         "custom": False},
+        {"id": "deep-model", "name": "极致", "vendor": "f",
+         "maxInputTokens": 300000, "maxOutputTokens": 48000,
+         "supportsToolCall": True, "supportsImages": True,
+         "supportsReasoning": True, "credits": "x1.00", "custom": False},
+    ]
+
+DEFAULT_MODELS = _load_default_models()
 
 
 class CloudChatError(MobileGatewayError):
